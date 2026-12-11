@@ -1,0 +1,13 @@
+build/
+out/
+.vs/
+*.user
+*.pdb
+*.obj
+*.ilk
+*.exp
+*.lib
+*.log
+test_output/
+.DS_Store
+Thumbs.db

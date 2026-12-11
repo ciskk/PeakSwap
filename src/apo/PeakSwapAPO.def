@@ -1,0 +1,4 @@
+LIBRARY PeakSwap.APO
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
