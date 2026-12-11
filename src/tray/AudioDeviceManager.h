@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <audiopolicy.h>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,10 @@ public:
     bool setMasterVolume(float scalar);
     float getLivePeakLinear() const;
 
+    std::vector<DWORD> getActiveAudioSessionPids() const;
+    bool getProcessSessionVolume(DWORD pid, float& outScalar) const;
+    bool setProcessSessionVolume(DWORD pid, float scalar);
+
     static bool testPolicyConfigAvailable();
 
 private:
@@ -51,6 +56,7 @@ private:
     NotificationClient* notificationClient_ = nullptr;
     IAudioEndpointVolume* endpointVolume_ = nullptr;
     IAudioMeterInformation* meterInfo_ = nullptr;
+    IAudioSessionManager2* sessionManager_ = nullptr;
 
     std::vector<AudioOutputDevice> devices_;
     std::wstring defaultDeviceId_;

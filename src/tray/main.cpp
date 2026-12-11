@@ -1,8 +1,10 @@
 #include "AudioDeviceManager.h"
 #include "ConfigStore.h"
+#include "SettingsWindow.h"
 #include "SharedMemoryClient.h"
 #include "TrayApp.h"
 #include "TrayIconRenderer.h"
+#include "WindowTargetMonitor.h"
 
 #include <windows.h>
 #include <objidl.h>
@@ -26,7 +28,7 @@ void attachConsoleForSelfTest() {
     }
 }
 
-int runSelfTest() {
+int runSelfTest(HINSTANCE hInstance) {
     attachConsoleForSelfTest();
     std::printf("[PeakSwap --self-test] Starting non-destructive verification...\n");
 
@@ -89,6 +91,11 @@ int runSelfTest() {
         peakswap::tray::ConfigStore writer(tempPath);
         writer.setSwitchCommunications(false);
         writer.setFavorite(L"{0.0.0.00000000}.{test-headset}", true);
+        peakswap::tray::TargetWindowConfig tw{};
+        tw.mode = peakswap::tray::TargetWindowMode::WhileFocused;
+        tw.processName = L"TslGame.exe";
+        tw.windowTitle = L"PUBG: BATTLEGROUNDS";
+        writer.setTargetWindow(tw);
         peakswap::DspConfig cfg{};
         cfg.ceilingDb = -16.0f;
         cfg.preGainDb = 5.5f;
@@ -109,8 +116,12 @@ int runSelfTest() {
             return 1;
         }
         const auto loadedCfg = reader.getDeviceConfig(L"{0.0.0.00000000}.{test-headset}");
+        const auto& loadedTw = reader.targetWindow();
         const bool ok = !reader.switchCommunications() &&
                         reader.isFavorite(L"{0.0.0.00000000}.{test-headset}") &&
+                        loadedTw.mode == peakswap::tray::TargetWindowMode::WhileFocused &&
+                        loadedTw.processName == L"TslGame.exe" &&
+                        loadedTw.windowTitle == L"PUBG: BATTLEGROUNDS" &&
                         std::abs(loadedCfg.ceilingDb - (-16.0f)) < 0.01f &&
                         std::abs(loadedCfg.preGainDb - 5.5f) < 0.01f &&
                         std::abs(loadedCfg.eqBassDb - (-2.0f)) < 0.01f &&
@@ -123,7 +134,24 @@ int runSelfTest() {
             return 1;
         }
     }
-    std::printf("[OK] ConfigStore save/load round-trip verified.\n");
+    std::printf("[OK] ConfigStore save/load round-trip (with TargetWindowConfig) verified.\n");
+
+    // 4. Open windows enumeration + SettingsWindow creation check
+    const auto audioPids = devMgr.getActiveAudioSessionPids();
+    const auto openWins = peakswap::tray::enumerateOpenWindows(audioPids);
+    std::printf("[OK] WindowTargetMonitor enumerated %zu open desktop windows (%zu active audio PIDs).\n",
+                openWins.size(), audioPids.size());
+
+    {
+        peakswap::tray::SettingsWindow wnd;
+        if (!wnd.create(hInstance, {})) {
+            std::printf("[FAIL] SettingsWindow::create failed.\n");
+            return 1;
+        }
+        wnd.destroy();
+    }
+    std::printf("[OK] SettingsWindow creation & destruction verified.\n");
+
     std::printf("PeakSwap --self-test PASSED.\n");
     return 0;
 }
@@ -165,10 +193,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     int exitCode = 0;
 
     if (hasSelfTestFlag()) {
-        exitCode = runSelfTest();
+        exitCode = runSelfTest(hInstance);
     } else {
         HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\PeakSwap_SingleInstance");
         if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+            HWND existing = FindWindowW(L"PeakSwapTrayHostWnd", nullptr);
+            if (existing) {
+                PostMessageW(existing, peakswap::tray::kMsgShowSettings, 0, 0);
+            }
             CloseHandle(mutex);
             Gdiplus::GdiplusShutdown(gdiToken);
             CoUninitialize();

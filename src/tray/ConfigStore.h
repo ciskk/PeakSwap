@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SharedState.h"
+#include "WindowTargetMonitor.h"
 #include <filesystem>
 #include <string>
 #include <unordered_map>
@@ -33,6 +34,9 @@ public:
     DspConfig getDeviceConfig(const std::wstring& deviceId) const;
     void setDeviceConfig(const std::wstring& deviceId, const DspConfig& cfg);
 
+    const TargetWindowConfig& targetWindow() const noexcept { return targetWindow_; }
+    void setTargetWindow(const TargetWindowConfig& target) { targetWindow_ = target; }
+
 private:
     static std::filesystem::path defaultConfigPath();
 
@@ -40,6 +44,7 @@ private:
     std::vector<std::wstring> favoriteDeviceIds_;
     bool switchCommunications_ = true;
     bool startWithWindows_ = false;
+    TargetWindowConfig targetWindow_{};
     std::unordered_map<std::wstring, DspConfig> deviceConfigs_;
 };
 

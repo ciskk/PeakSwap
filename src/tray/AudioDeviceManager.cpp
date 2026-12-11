@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "AudioDeviceManager.h"
 #include "PolicyConfig.h"
 
@@ -131,6 +134,10 @@ void AudioDeviceManager::releaseActiveEndpointInterfaces() {
         meterInfo_->Release();
         meterInfo_ = nullptr;
     }
+    if (sessionManager_) {
+        sessionManager_->Release();
+        sessionManager_ = nullptr;
+    }
 }
 
 void AudioDeviceManager::refreshActiveEndpointInterfaces() {
@@ -146,6 +153,7 @@ void AudioDeviceManager::refreshActiveEndpointInterfaces() {
 
     defaultDev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&endpointVolume_));
     defaultDev->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&meterInfo_));
+    defaultDev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&sessionManager_));
     defaultDev->Release();
 }
 
@@ -325,6 +333,128 @@ float AudioDeviceManager::getLivePeakLinear() const {
         return std::clamp(peak, 0.0f, 1.0f);
     }
     return 0.0f;
+}
+
+std::vector<DWORD> AudioDeviceManager::getActiveAudioSessionPids() const {
+    std::vector<DWORD> pids;
+    if (!sessionManager_) {
+        return pids;
+    }
+
+    IAudioSessionEnumerator* enumerator = nullptr;
+    if (FAILED(sessionManager_->GetSessionEnumerator(&enumerator)) || !enumerator) {
+        return pids;
+    }
+
+    int count = 0;
+    if (SUCCEEDED(enumerator->GetCount(&count))) {
+        for (int i = 0; i < count; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(enumerator->GetSession(i, &ctrl)) || !ctrl) {
+                continue;
+            }
+            AudioSessionState state = AudioSessionStateInactive;
+            ctrl->GetState(&state);
+
+            IAudioSessionControl2* ctrl2 = nullptr;
+            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+                DWORD pid = 0;
+                if (SUCCEEDED(ctrl2->GetProcessId(&pid)) && pid != 0 && state != AudioSessionStateExpired) {
+                    if (std::find(pids.begin(), pids.end(), pid) == pids.end()) {
+                        pids.push_back(pid);
+                    }
+                }
+                ctrl2->Release();
+            }
+            ctrl->Release();
+        }
+    }
+
+    enumerator->Release();
+    return pids;
+}
+
+bool AudioDeviceManager::getProcessSessionVolume(DWORD pid, float& outScalar) const {
+    if (!sessionManager_ || pid == 0) {
+        return false;
+    }
+
+    IAudioSessionEnumerator* enumerator = nullptr;
+    if (FAILED(sessionManager_->GetSessionEnumerator(&enumerator)) || !enumerator) {
+        return false;
+    }
+
+    bool found = false;
+    int count = 0;
+    if (SUCCEEDED(enumerator->GetCount(&count))) {
+        for (int i = 0; i < count && !found; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(enumerator->GetSession(i, &ctrl)) || !ctrl) {
+                continue;
+            }
+            IAudioSessionControl2* ctrl2 = nullptr;
+            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+                DWORD sessPid = 0;
+                if (SUCCEEDED(ctrl2->GetProcessId(&sessPid)) && sessPid == pid) {
+                    ISimpleAudioVolume* vol = nullptr;
+                    if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol))) && vol) {
+                        float level = 1.0f;
+                        if (SUCCEEDED(vol->GetMasterVolume(&level))) {
+                            outScalar = std::clamp(level, 0.0f, 1.0f);
+                            found = true;
+                        }
+                        vol->Release();
+                    }
+                }
+                ctrl2->Release();
+            }
+            ctrl->Release();
+        }
+    }
+
+    enumerator->Release();
+    return found;
+}
+
+bool AudioDeviceManager::setProcessSessionVolume(DWORD pid, float scalar) {
+    if (!sessionManager_ || pid == 0) {
+        return false;
+    }
+
+    IAudioSessionEnumerator* enumerator = nullptr;
+    if (FAILED(sessionManager_->GetSessionEnumerator(&enumerator)) || !enumerator) {
+        return false;
+    }
+
+    bool updated = false;
+    const float clamped = std::clamp(scalar, 0.0f, 1.0f);
+    int count = 0;
+    if (SUCCEEDED(enumerator->GetCount(&count))) {
+        for (int i = 0; i < count; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(enumerator->GetSession(i, &ctrl)) || !ctrl) {
+                continue;
+            }
+            IAudioSessionControl2* ctrl2 = nullptr;
+            if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+                DWORD sessPid = 0;
+                if (SUCCEEDED(ctrl2->GetProcessId(&sessPid)) && sessPid == pid) {
+                    ISimpleAudioVolume* vol = nullptr;
+                    if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol))) && vol) {
+                        if (SUCCEEDED(vol->SetMasterVolume(clamped, nullptr))) {
+                            updated = true;
+                        }
+                        vol->Release();
+                    }
+                }
+                ctrl2->Release();
+            }
+            ctrl->Release();
+        }
+    }
+
+    enumerator->Release();
+    return updated;
 }
 
 bool AudioDeviceManager::testPolicyConfigAvailable() {

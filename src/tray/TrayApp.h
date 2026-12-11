@@ -2,14 +2,19 @@
 
 #include "AudioDeviceManager.h"
 #include "ConfigStore.h"
-#include "FlyoutWindow.h"
+#include "SettingsWindow.h"
 #include "SharedMemoryClient.h"
+#include "WindowTargetMonitor.h"
 
 #include <windows.h>
 #include <shellapi.h>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace peakswap::tray {
+
+inline constexpr UINT kMsgShowSettings = WM_APP + 2;
 
 class TrayApp {
 public:
@@ -34,9 +39,13 @@ private:
     void onSelectDevice(const std::wstring& deviceId);
     void onToggleFavorite(const std::wstring& deviceId);
     void onToggleApoInstall(bool install);
+    void onTargetConfigChanged(const TargetWindowConfig& nextTarget);
+
     void reconnectIpcAndPush();
+    void evaluateAndPushEffectiveConfig();
+    void refreshOpenWindowsList();
     ApoUiStatus computeApoStatus() const;
-    void syncFlyoutState();
+    void syncSettingsState();
 
     HINSTANCE hInstance_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -47,7 +56,13 @@ private:
     ConfigStore config_;
     AudioDeviceManager deviceMgr_;
     SharedMemoryClient ipcClient_;
-    FlyoutWindow flyout_;
+    SettingsWindow settingsWnd_;
+    ForegroundWindowWatcher fgWatcher_;
+
+    std::vector<OpenAppWindow> openWindows_;
+    DWORD matchedTargetPid_ = 0;
+    bool targetFilterActive_ = true;
+    std::wstring targetStatusText_;
 
     uint64_t lastObservedHeartbeat_ = 0;
     ULONGLONG lastHeartbeatChangeTick_ = 0;

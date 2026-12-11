@@ -98,6 +98,7 @@ bool ConfigStore::load() {
     deviceConfigs_.clear();
     switchCommunications_ = true;
     startWithWindows_ = queryStartWithWindowsRegistry();
+    targetWindow_ = TargetWindowConfig{};
 
     std::ifstream in(filePath_, std::ios::binary);
     if (!in) {
@@ -146,6 +147,15 @@ bool ConfigStore::load() {
                         favoriteDeviceIds_.push_back(utf8ToWide(itemTrimmed));
                     }
                 }
+            } else if (key == "targetMode") {
+                const int m = std::atoi(val.c_str());
+                if (m >= 0 && m <= 2) {
+                    targetWindow_.mode = static_cast<TargetWindowMode>(m);
+                }
+            } else if (key == "targetProcess") {
+                targetWindow_.processName = utf8ToWide(val);
+            } else if (key == "targetTitle") {
+                targetWindow_.windowTitle = utf8ToWide(val);
             }
         } else if (!currentDeviceId.empty()) {
             DspConfig& cfg = deviceConfigs_[currentDeviceId];
@@ -186,6 +196,9 @@ bool ConfigStore::save() const {
     out << "[General]\n";
     out << "switchCommunications=" << (switchCommunications_ ? 1 : 0) << "\n";
     out << "startWithWindows=" << (startWithWindows_ ? 1 : 0) << "\n";
+    out << "targetMode=" << static_cast<int>(targetWindow_.mode) << "\n";
+    out << "targetProcess=" << wideToUtf8(targetWindow_.processName) << "\n";
+    out << "targetTitle=" << wideToUtf8(targetWindow_.windowTitle) << "\n";
     out << "favorites=";
     for (size_t i = 0; i < favoriteDeviceIds_.size(); ++i) {
         if (i > 0) {

@@ -22,7 +22,8 @@
 - **Troca Instantânea de Saída (`⇄`)**: Clique com o botão esquerdo no ícone da bandeja (ou pressione `Ctrl+Alt+S`) para alternar entre suas saídas favoritas (ex.: Headset ↔ Caixa de Som) via Windows Core Audio (`IPolicyConfig`), carregando automaticamente o perfil salvo de cada dispositivo.
 - **Abafador de Tiros por Altura (`PeakLimiter`)**: Limiter *brickwall* com *lookahead* de **1,5 ms** e *stereo/multi-channel linking*. Segura picos violentos de tiros e explosões sem reduzir passos nem distorcer a direção 3D do áudio.
 - **Boost de Passos + Equalizador de 3 Bandas**: Pré-ganho suave (`0` a `+12 dB`) e controles diretos de **Graves** (120 Hz), **Médios** (1 kHz) e **Agudos** (6 kHz) de `-12 dB` a `+12 dB`.
-- **Painel Escuro Compacto (Flyout)**: Clique direito para abrir o menu rápido ou o painel flutuante com medidor duplo (Entrada vs. Saída), marcador vermelho de Teto Máximo, exibição ao vivo de `Corte: -X.X dB`, controle de volume do Windows e perfis salvos por dispositivo.
+- **Janela Completa de Configurações (`SettingsWindow`)**: Ao clicar em **Configurações Avançadas...** (ou abrir o atalho novamente), abre uma janela real do Windows com layout escuro em duas colunas: saídas favoritas, medidor duplo (Entrada vs. Saída), marcador vermelho de Teto Máximo, `Corte: -X.X dB`, Release, EQ de 3 bandas e perfis salvos por dispositivo.
+- **Filtro por Janela / Aplicativo Alvo**: Selecione uma janela específica aberta (ex.: `TslGame.exe`) e escolha entre **Todos os Apps**, **Só ao Focar** (pausa automaticamente ao dar `Alt+Tab`) ou **Enquanto Aberto**, além de ajustar o volume individual do aplicativo alvo.
 - **Ativação e Restauração em 1 Clique**: Instala o filtro oficial do Windows apenas no dispositivo escolhido, salva backup automático do registro e permite restaurar o áudio original em 1 clique.
 
 ---
@@ -31,7 +32,7 @@
 
 | Componente | Função |
 | :--- | :--- |
-| **`PeakSwap.exe`** | Aplicativo da bandeja do sistema (Win32 + GDI+), troca rápida de saídas, atalhos globais e painel Flyout escuro. |
+| **`PeakSwap.exe`** | Aplicativo da bandeja do sistema (Win32 + GDI+), troca rápida de saídas, atalhos globais, monitoramento de janela alvo e janela de Configurações Avançadas. |
 | **`PeakSwap.APO.dll`** | Audio Processing Object (EFX) nativo carregado dentro do `audiodg.exe`, sem dependências externas, comunicando via memória compartilhada *lock-free* ([SharedState.h](src/shared/SharedState.h)). |
 | **`PeakSwap.Installer.exe`** | Ativador com elevação UAC sob demanda, backup imutável de `FxProperties` em `C:\ProgramData\PeakSwap\backups` e reinício seguro do `Audiosrv`. |
 | **`peakswap_dsp`** | Biblioteca estática C++20 livre de alocações no thread de áudio (`BiquadFilter`, `PeakLimiter`, `AudioPipeline`). |

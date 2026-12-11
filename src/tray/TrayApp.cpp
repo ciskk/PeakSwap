@@ -24,7 +24,7 @@ constexpr int kHotkeyCycleDevice = 1;
 constexpr int kHotkeyToggleProtection = 2;
 
 enum MenuCommandId {
-    kCmdOpenFlyout = 1001,
+    kCmdOpenSettings = 1001,
     kCmdToggleLimiter = 1002,
     kCmdToggleApoInstall = 1003,
     kCmdToggleSwitchComms = 1004,
@@ -86,7 +86,7 @@ bool TrayApp::initialize(HINSTANCE hInstance) {
         return false;
     }
 
-    FlyoutWindow::Callbacks cb{};
+    SettingsWindow::Callbacks cb{};
     cb.onSelectDevice = [this](const std::wstring& devId) { onSelectDevice(devId); };
     cb.onToggleFavorite = [this](const std::wstring& devId) { onToggleFavorite(devId); };
     cb.onMasterVolumeChanged = [this](float scalar) {
@@ -96,11 +96,25 @@ bool TrayApp::initialize(HINSTANCE hInstance) {
         const std::wstring defId = deviceMgr_.getDefaultDeviceId();
         config_.setDeviceConfig(defId, cfg);
         config_.save();
-        ipcClient_.pushConfig(cfg);
+        evaluateAndPushEffectiveConfig();
         updateTrayVisuals();
+        syncSettingsState();
     };
     cb.onToggleApoInstall = [this](bool install) {
         onToggleApoInstall(install);
+    };
+    cb.onTargetConfigChanged = [this](const TargetWindowConfig& nextTarget) {
+        onTargetConfigChanged(nextTarget);
+    };
+    cb.onRefreshOpenWindows = [this]() {
+        refreshOpenWindowsList();
+        evaluateAndPushEffectiveConfig();
+        syncSettingsState();
+    };
+    cb.onTargetVolumeChanged = [this](float scalar) {
+        if (matchedTargetPid_ != 0) {
+            deviceMgr_.setProcessSessionVolume(matchedTargetPid_, scalar);
+        }
     };
     cb.onQueryLiveTelemetry = [this]() -> LiveMeterTelemetry {
         LiveMeterTelemetry out{};
@@ -128,22 +142,26 @@ bool TrayApp::initialize(HINSTANCE hInstance) {
         return out;
     };
 
-    if (!flyout_.create(hInstance_, std::move(cb))) {
+    if (!settingsWnd_.create(hInstance_, std::move(cb))) {
         return false;
     }
 
+    fgWatcher_.start(hwnd_);
     RegisterHotKey(hwnd_, kHotkeyCycleDevice, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S');
     RegisterHotKey(hwnd_, kHotkeyToggleProtection, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L');
     SetTimer(hwnd_, kTimerIpcPollId, kTimerIpcPollMs, nullptr);
 
     addTrayIcon();
+    refreshOpenWindowsList();
     reconnectIpcAndPush();
     updateTrayVisuals();
-    syncFlyoutState();
+    syncSettingsState();
     return true;
 }
 
 void TrayApp::shutdown() {
+    fgWatcher_.stop();
+
     if (ipcClient_.isConnected()) {
         DspConfig safeBypass{};
         safeBypass.bypassAll = true;
@@ -157,7 +175,7 @@ void TrayApp::shutdown() {
         UnregisterHotKey(hwnd_, kHotkeyToggleProtection);
     }
     removeTrayIcon();
-    flyout_.destroy();
+    settingsWnd_.destroy();
     deviceMgr_.shutdown();
 
     if (currentIcon_) {
@@ -217,6 +235,20 @@ void TrayApp::removeTrayIcon() {
     trayAdded_ = false;
 }
 
+void TrayApp::evaluateAndPushEffectiveConfig() {
+    targetFilterActive_ = evaluateTargetActive(config_.targetWindow(), matchedTargetPid_, targetStatusText_);
+    DspConfig effective = config_.getDeviceConfig(deviceMgr_.getDefaultDeviceId());
+    if (!targetFilterActive_) {
+        effective.bypassAll = true;
+    }
+    ipcClient_.pushConfig(effective);
+}
+
+void TrayApp::refreshOpenWindowsList() {
+    const auto audioPids = deviceMgr_.getActiveAudioSessionPids();
+    openWindows_ = enumerateOpenWindows(audioPids);
+}
+
 void TrayApp::reconnectIpcAndPush() {
     const std::wstring defId = deviceMgr_.getDefaultDeviceId();
     currentDeviceApoInstalled_ = SharedMemoryClient::isApoInstalledForDevice(defId);
@@ -224,13 +256,13 @@ void TrayApp::reconnectIpcAndPush() {
     lastHeartbeatChangeTick_ = 0;
 
     if (ipcClient_.connectForDevice(defId)) {
-        ipcClient_.pushConfig(config_.getDeviceConfig(defId));
         DspTelemetry t{};
         uint64_t hb = 0;
         if (ipcClient_.readTelemetry(t, hb)) {
             lastObservedHeartbeat_ = hb;
         }
     }
+    evaluateAndPushEffectiveConfig();
 }
 
 ApoUiStatus TrayApp::computeApoStatus() const {
@@ -249,10 +281,11 @@ void TrayApp::updateTrayVisuals() {
     const std::wstring defId = deviceMgr_.getDefaultDeviceId();
     const std::wstring defName = deviceMgr_.getDefaultDeviceName();
     const DspConfig cfg = config_.getDeviceConfig(defId);
-    const bool protActive = !cfg.bypassAll && cfg.limiterEnabled;
+    const bool userProt = !cfg.bypassAll && cfg.limiterEnabled;
+    const bool effProtActive = userProt && targetFilterActive_;
 
     const int iconPx = GetSystemMetrics(SM_CXSMICON);
-    HICON nextIcon = createSwapTrayIcon(iconPx > 0 ? iconPx : 16, protActive);
+    HICON nextIcon = createSwapTrayIcon(iconPx > 0 ? iconPx : 16, effProtActive);
 
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
@@ -261,7 +294,10 @@ void TrayApp::updateTrayVisuals() {
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     nid.hIcon = nextIcon ? nextIcon : currentIcon_;
 
-    const std::wstring stateText = protActive ? L"Abafador ON" : L"Abafador OFF";
+    std::wstring stateText = L"Abafador OFF";
+    if (userProt) {
+        stateText = targetFilterActive_ ? L"Abafador ON" : L"Abafador Pausado (Alvo)";
+    }
     const std::wstring tip = L"PeakSwap — " + defName + L" (" + stateText + L")";
     wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
 
@@ -275,16 +311,33 @@ void TrayApp::updateTrayVisuals() {
     }
 }
 
-void TrayApp::syncFlyoutState() {
+void TrayApp::syncSettingsState() {
     const std::wstring defId = deviceMgr_.getDefaultDeviceId();
-    const DspConfig cfg = config_.getDeviceConfig(defId);
-    flyout_.setState(
-        deviceMgr_.getDevices(),
-        config_.favoriteDeviceIds(),
-        defId,
-        deviceMgr_.getMasterVolume(),
-        cfg,
-        computeApoStatus());
+
+    SettingsWindowState st{};
+    st.devices = deviceMgr_.getDevices();
+    st.favoriteIds = config_.favoriteDeviceIds();
+    st.activeDeviceId = defId;
+    st.masterVolumeScalar = deviceMgr_.getMasterVolume();
+    st.dspConfig = config_.getDeviceConfig(defId);
+    st.apoStatus = computeApoStatus();
+
+    st.targetConfig = config_.targetWindow();
+    st.openWindows = openWindows_;
+    st.targetFilterActive = targetFilterActive_;
+    st.targetStatusText = targetStatusText_;
+    st.targetHasSessionVolume = false;
+    st.targetSessionVolume = 1.0f;
+
+    if (!st.targetConfig.processName.empty() && matchedTargetPid_ != 0) {
+        float sessVol = 1.0f;
+        if (deviceMgr_.getProcessSessionVolume(matchedTargetPid_, sessVol)) {
+            st.targetHasSessionVolume = true;
+            st.targetSessionVolume = sessVol;
+        }
+    }
+
+    settingsWnd_.setState(std::move(st));
 }
 
 void TrayApp::onLeftClickCycleDevice() {
@@ -292,7 +345,7 @@ void TrayApp::onLeftClickCycleDevice() {
     if (deviceMgr_.cycleNextDevice(config_.favoriteDeviceIds(), config_.switchCommunications(), &nextId)) {
         reconnectIpcAndPush();
         updateTrayVisuals();
-        syncFlyoutState();
+        syncSettingsState();
     }
 }
 
@@ -307,23 +360,31 @@ void TrayApp::onMiddleClickToggleProtection() {
     }
     config_.setDeviceConfig(defId, cfg);
     config_.save();
-    ipcClient_.pushConfig(cfg);
+    evaluateAndPushEffectiveConfig();
     updateTrayVisuals();
-    syncFlyoutState();
+    syncSettingsState();
 }
 
 void TrayApp::onSelectDevice(const std::wstring& deviceId) {
     if (deviceMgr_.setDefaultDevice(deviceId, config_.switchCommunications())) {
         reconnectIpcAndPush();
         updateTrayVisuals();
-        syncFlyoutState();
+        syncSettingsState();
     }
 }
 
 void TrayApp::onToggleFavorite(const std::wstring& deviceId) {
     config_.setFavorite(deviceId, !config_.isFavorite(deviceId));
     config_.save();
-    syncFlyoutState();
+    syncSettingsState();
+}
+
+void TrayApp::onTargetConfigChanged(const TargetWindowConfig& nextTarget) {
+    config_.setTargetWindow(nextTarget);
+    config_.save();
+    evaluateAndPushEffectiveConfig();
+    updateTrayVisuals();
+    syncSettingsState();
 }
 
 void TrayApp::onToggleApoInstall(bool install) {
@@ -336,7 +397,7 @@ void TrayApp::onToggleApoInstall(bool install) {
     const std::filesystem::path installerExe = exeDir / L"PeakSwap.Installer.exe";
     if (!std::filesystem::exists(installerExe)) {
         MessageBoxW(
-            hwnd_,
+            settingsWnd_.isVisible() ? settingsWnd_.hwnd() : hwnd_,
             L"PeakSwap.Installer.exe não foi encontrado ao lado de PeakSwap.exe.",
             L"PeakSwap",
             MB_OK | MB_ICONERROR);
@@ -347,7 +408,7 @@ void TrayApp::onToggleApoInstall(bool install) {
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.hwnd = hwnd_;
+    sei.hwnd = settingsWnd_.isVisible() ? settingsWnd_.hwnd() : hwnd_;
     sei.lpVerb = L"runas";
     sei.lpFile = installerExe.c_str();
     sei.lpParameters = args.c_str();
@@ -367,11 +428,11 @@ void TrayApp::onToggleApoInstall(bool install) {
     deviceMgr_.refreshDevices();
     reconnectIpcAndPush();
     updateTrayVisuals();
-    syncFlyoutState();
+    syncSettingsState();
 
     if (exitCode != 0) {
         MessageBoxW(
-            hwnd_,
+            settingsWnd_.isVisible() ? settingsWnd_.hwnd() : hwnd_,
             install
                 ? L"Não foi possível ativar o Motor APO neste dispositivo. Verifique se o PeakSwap.APO.dll está na mesma pasta."
                 : L"Não foi possível restaurar as configurações originais de áudio.",
@@ -403,8 +464,8 @@ void TrayApp::showContextMenu(POINT anchorPt) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
 
-    AppendMenuW(menu, MF_STRING, kCmdOpenFlyout, L"Configurações Avançadas...");
-    SetMenuDefaultItem(menu, kCmdOpenFlyout, FALSE);
+    AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"Configurações Avançadas...");
+    SetMenuDefaultItem(menu, kCmdOpenSettings, FALSE);
 
     const DspConfig cfg = config_.getDeviceConfig(deviceMgr_.getDefaultDeviceId());
     const bool protOn = !cfg.bypassAll && cfg.limiterEnabled;
@@ -434,9 +495,11 @@ void TrayApp::showContextMenu(POINT anchorPt) {
     PostMessageW(hwnd_, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
-    if (cmd == kCmdOpenFlyout) {
-        syncFlyoutState();
-        flyout_.showNearTray();
+    if (cmd == kCmdOpenSettings) {
+        refreshOpenWindowsList();
+        evaluateAndPushEffectiveConfig();
+        syncSettingsState();
+        settingsWnd_.showAndFocus();
     } else if (cmd == kCmdToggleLimiter) {
         onMiddleClickToggleProtection();
     } else if (cmd == kCmdToggleApoInstall) {
@@ -499,12 +562,32 @@ LRESULT TrayApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case kMsgShowSettings:
+        refreshOpenWindowsList();
+        evaluateAndPushEffectiveConfig();
+        syncSettingsState();
+        settingsWnd_.showAndFocus();
+        return 0;
+
     case kMsgDevicesChanged:
         deviceMgr_.refreshDevices();
         reconnectIpcAndPush();
         updateTrayVisuals();
-        syncFlyoutState();
+        syncSettingsState();
         return 0;
+
+    case kMsgForegroundChanged: {
+        const bool prevActive = targetFilterActive_;
+        evaluateAndPushEffectiveConfig();
+        if (targetFilterActive_ != prevActive) {
+            updateTrayVisuals();
+        }
+        if (settingsWnd_.isVisible()) {
+            refreshOpenWindowsList();
+            syncSettingsState();
+        }
+        return 0;
+    }
 
     case WM_TIMER:
         if (wParam == kTimerIpcPollId) {
@@ -514,7 +597,7 @@ LRESULT TrayApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
             if (!ipcClient_.isConnected()) {
                 if (ipcClient_.connectForDevice(defId)) {
-                    ipcClient_.pushConfig(config_.getDeviceConfig(defId));
+                    evaluateAndPushEffectiveConfig();
                 }
             }
 
@@ -527,9 +610,15 @@ LRESULT TrayApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
 
+            const bool prevTargetActive = targetFilterActive_;
+            evaluateAndPushEffectiveConfig();
+            if (targetFilterActive_ != prevTargetActive) {
+                updateTrayVisuals();
+            }
+
             currentDeviceApoInstalled_ = installedNow;
-            if (computeApoStatus() != prevStatus && flyout_.isVisible()) {
-                syncFlyoutState();
+            if ((computeApoStatus() != prevStatus || targetFilterActive_ != prevTargetActive) && settingsWnd_.isVisible()) {
+                syncSettingsState();
             }
             return 0;
         }

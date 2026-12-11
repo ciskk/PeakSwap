@@ -77,14 +77,15 @@ target_link_libraries(PeakSwap_Installer PRIVATE
     uuid
 )
 
-# Phase 2 + Phase 3 IPC: System Tray & Flyout UI (PeakSwap.exe)
+# Phase 2 + Phase 3 IPC: System Tray & Settings UI (PeakSwap.exe)
 add_executable(PeakSwap WIN32
     src/tray/main.cpp
     src/tray/AudioDeviceManager.cpp
     src/tray/ConfigStore.cpp
     src/tray/SharedMemoryClient.cpp
     src/tray/TrayIconRenderer.cpp
-    src/tray/FlyoutWindow.cpp
+    src/tray/WindowTargetMonitor.cpp
+    src/tray/SettingsWindow.cpp
     src/tray/TrayApp.cpp
     src/tray/app.rc
 )
