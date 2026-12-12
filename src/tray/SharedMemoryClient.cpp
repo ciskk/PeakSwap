@@ -183,6 +183,14 @@ bool SharedMemoryClient::isApoInstalledForDevice(const std::wstring& deviceId) {
         inFx = true;
     }
 
+    std::wstring singleMfx;
+    if (!inFx && regReadString(hFx, kFxValModeEffectClsid, singleMfx) && equalsInsensitive(singleMfx, kPeakSwapApoClsidStr)) {
+        inFx = true;
+    }
+    if (!inFx && regReadMultiStringContains(hFx, kFxValCompositeModeEffectClsid, kPeakSwapApoClsidStr)) {
+        inFx = true;
+    }
+
     RegCloseKey(hFx);
     return inFx;
 }

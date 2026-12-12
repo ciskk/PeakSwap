@@ -276,6 +276,17 @@ int checkStatusForDevice(const std::wstring& rawDeviceId, bool quiet = false) {
         inFx = true;
     }
 
+    std::wstring mfxSingle;
+    if (!inFx && regReadString(hFx, kFxValModeEffectClsid, mfxSingle) && equalsInsensitive(mfxSingle, kPeakSwapApoClsidStr)) {
+        inFx = true;
+    }
+
+    std::vector<std::wstring> mfxComp;
+    if (!inFx && regReadMultiString(hFx, kFxValCompositeModeEffectClsid, mfxComp) &&
+        containsInsensitive(mfxComp, kPeakSwapApoClsidStr)) {
+        inFx = true;
+    }
+
     RegCloseKey(hFx);
 
     const bool clsidOk = isClsidRegisteredInRegistry();
@@ -434,7 +445,48 @@ std::filesystem::path getExeDir() {
     return std::filesystem::path(buf).parent_path();
 }
 
-int installForDevice(const std::wstring& rawDeviceId, const std::filesystem::path& sourceDll) {
+void ensureProgramDataPermissions() {
+    std::error_code ec;
+    std::filesystem::create_directories(kProgramDataDir, ec);
+    std::filesystem::create_directories(kBackupDir, ec);
+
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;LS)(A;OICI;GRGWGX;;;AU)",
+            SDDL_REVISION_1,
+            &sd,
+            nullptr)) {
+        return;
+    }
+
+    BOOL daclPresent = FALSE;
+    BOOL daclDefaulted = FALSE;
+    PACL dacl = nullptr;
+    if (GetSecurityDescriptorDacl(sd, &daclPresent, &dacl, &daclDefaulted) && daclPresent && dacl) {
+        SetNamedSecurityInfoW(
+            const_cast<LPWSTR>(kProgramDataDir),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            nullptr,
+            nullptr,
+            dacl,
+            nullptr);
+    }
+    LocalFree(sd);
+}
+
+void ensureDisableProtectedAudioDg() {
+    HKEY hAudio = nullptr;
+    if (RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",
+            0, nullptr, 0, KEY_WRITE, nullptr, &hAudio, nullptr) == ERROR_SUCCESS) {
+        regWriteDword(hAudio, L"DisableProtectedAudioDG", 1);
+        RegCloseKey(hAudio);
+    }
+}
+
+int installForDevice(const std::wstring& rawDeviceId, const std::filesystem::path& sourceDll, bool useMfxMode) {
     if (!isProcessElevated()) {
         std::printf("[ERROR] Administrator elevation required for --install.\n");
         return 5;
@@ -453,15 +505,22 @@ int installForDevice(const std::wstring& rawDeviceId, const std::filesystem::pat
 
     std::error_code ec;
     std::filesystem::create_directories(kInstalledApoDir, ec);
+    ensureProgramDataPermissions();
+    ensureDisableProtectedAudioDg();
 
-    // Copy DLL to Program Files (stop Audiosrv temporarily if locked in-use).
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     std::vector<std::wstring> stoppedDeps;
     bool stoppedAudioForCopy = false;
 
+    // Stop Audiosrv before overwriting an already-installed DLL to prevent sharing violations.
+    if (std::filesystem::exists(kInstalledApoDllPath, ec) && scm) {
+        stoppedAudioForCopy = stopAudiosrv(scm, stoppedDeps);
+    }
+
     if (!CopyFileW(sourceDll.c_str(), kInstalledApoDllPath, FALSE)) {
         const DWORD copyErr = GetLastError();
-        if ((copyErr == ERROR_SHARING_VIOLATION || copyErr == ERROR_USER_MAPPED_FILE || copyErr == ERROR_ACCESS_DENIED) && scm) {
+        if (!stoppedAudioForCopy && scm &&
+            (copyErr == ERROR_SHARING_VIOLATION || copyErr == ERROR_USER_MAPPED_FILE || copyErr == ERROR_ACCESS_DENIED)) {
             stoppedAudioForCopy = stopAudiosrv(scm, stoppedDeps);
             if (!CopyFileW(sourceDll.c_str(), kInstalledApoDllPath, FALSE)) {
                 std::printf("[ERROR] Failed to copy APO DLL (err=%lu).\n", GetLastError());
@@ -471,6 +530,7 @@ int installForDevice(const std::wstring& rawDeviceId, const std::filesystem::pat
             }
         } else {
             std::printf("[ERROR] Failed to copy APO DLL (err=%lu).\n", copyErr);
+            if (stoppedAudioForCopy && scm) startAudiosrv(scm, stoppedDeps);
             if (scm) CloseServiceHandle(scm);
             return 1;
         }
@@ -511,31 +571,35 @@ int installForDevice(const std::wstring& rawDeviceId, const std::filesystem::pat
         }
     }
 
-    // Enable system audio enhancements and patch EFX CLSID.
+    // Enable system audio enhancements.
     regWriteDword(hFx, kFxValDisableSysFx, 0);
 
+    const wchar_t* singleVal = useMfxMode ? kFxValModeEffectClsid : kFxValEndpointEffectClsid;
+    const wchar_t* compVal = useMfxMode ? kFxValCompositeModeEffectClsid : kFxValCompositeEndpointEffectClsid;
+    const wchar_t* modesVal = useMfxMode ? kFxValMfxProcessingModes : kFxValEfxProcessingModes;
+
     std::vector<std::wstring> composite;
-    std::wstring singleEfx;
-    if (regReadMultiString(hFx, kFxValCompositeEndpointEffectClsid, composite)) {
+    std::wstring singleExisting;
+    if (regReadMultiString(hFx, compVal, composite)) {
         if (!containsInsensitive(composite, kPeakSwapApoClsidStr)) {
             composite.emplace_back(kPeakSwapApoClsidStr);
-            regWriteMultiString(hFx, kFxValCompositeEndpointEffectClsid, composite);
+            regWriteMultiString(hFx, compVal, composite);
         }
-    } else if (regReadString(hFx, kFxValEndpointEffectClsid, singleEfx) &&
-               !singleEfx.empty() && !isZeroGuid(singleEfx) &&
-               !equalsInsensitive(singleEfx, kPeakSwapApoClsidStr)) {
-        std::vector<std::wstring> nextComp{ singleEfx, kPeakSwapApoClsidStr };
-        regWriteMultiString(hFx, kFxValCompositeEndpointEffectClsid, nextComp);
-        RegDeleteValueW(hFx, kFxValEndpointEffectClsid);
+    } else if (regReadString(hFx, singleVal, singleExisting) &&
+               !singleExisting.empty() && !isZeroGuid(singleExisting) &&
+               !equalsInsensitive(singleExisting, kPeakSwapApoClsidStr)) {
+        std::vector<std::wstring> nextComp{ singleExisting, kPeakSwapApoClsidStr };
+        regWriteMultiString(hFx, compVal, nextComp);
+        RegDeleteValueW(hFx, singleVal);
     } else {
-        regWriteString(hFx, kFxValEndpointEffectClsid, kPeakSwapApoClsidStr);
+        regWriteString(hFx, singleVal, kPeakSwapApoClsidStr);
     }
 
-    std::vector<std::wstring> efxModes;
-    regReadMultiString(hFx, kFxValEfxProcessingModes, efxModes);
-    if (!containsInsensitive(efxModes, kProcessingModeDefaultStr)) {
-        efxModes.emplace_back(kProcessingModeDefaultStr);
-        regWriteMultiString(hFx, kFxValEfxProcessingModes, efxModes);
+    std::vector<std::wstring> modes;
+    regReadMultiString(hFx, modesVal, modes);
+    if (!containsInsensitive(modes, kProcessingModeDefaultStr)) {
+        modes.emplace_back(kProcessingModeDefaultStr);
+        regWriteMultiString(hFx, modesVal, modes);
     }
 
     RegCloseKey(hFx);
@@ -549,8 +613,10 @@ int installForDevice(const std::wstring& rawDeviceId, const std::filesystem::pat
         CloseServiceHandle(scm);
     }
 
-    std::printf("[OK] PeakSwap APO installed on %ls (Audiosrv restarted: %s).\n",
-                guid.c_str(), serviceOk ? "yes" : "no");
+    std::printf("[OK] PeakSwap APO (%s) installed on %ls (Audiosrv restarted: %s).\n",
+                useMfxMode ? "MFX" : "EFX",
+                guid.c_str(),
+                serviceOk ? "yes" : "no");
     return serviceOk ? 0 : 1;
 }
 
@@ -589,24 +655,27 @@ int uninstallForDevice(const std::wstring& rawDeviceId) {
         }
         std::filesystem::remove(backupPath, ec);
     } else {
-        std::wstring singleEfx;
-        if (regReadString(hFx, kFxValEndpointEffectClsid, singleEfx) &&
-            equalsInsensitive(singleEfx, kPeakSwapApoClsidStr)) {
-            RegDeleteValueW(hFx, kFxValEndpointEffectClsid);
-        }
-        std::vector<std::wstring> composite;
-        if (regReadMultiString(hFx, kFxValCompositeEndpointEffectClsid, composite)) {
-            composite.erase(
-                std::remove_if(composite.begin(), composite.end(), [&](const std::wstring& s) {
-                    return equalsInsensitive(s, kPeakSwapApoClsidStr);
-                }),
-                composite.end());
-            if (composite.empty()) {
-                RegDeleteValueW(hFx, kFxValCompositeEndpointEffectClsid);
-            } else {
-                regWriteMultiString(hFx, kFxValCompositeEndpointEffectClsid, composite);
+        auto removeFromKeys = [&](const wchar_t* singleVal, const wchar_t* compVal) {
+            std::wstring single;
+            if (regReadString(hFx, singleVal, single) && equalsInsensitive(single, kPeakSwapApoClsidStr)) {
+                RegDeleteValueW(hFx, singleVal);
             }
-        }
+            std::vector<std::wstring> composite;
+            if (regReadMultiString(hFx, compVal, composite)) {
+                composite.erase(
+                    std::remove_if(composite.begin(), composite.end(), [&](const std::wstring& s) {
+                        return equalsInsensitive(s, kPeakSwapApoClsidStr);
+                    }),
+                    composite.end());
+                if (composite.empty()) {
+                    RegDeleteValueW(hFx, compVal);
+                } else {
+                    regWriteMultiString(hFx, compVal, composite);
+                }
+            }
+        };
+        removeFromKeys(kFxValEndpointEffectClsid, kFxValCompositeEndpointEffectClsid);
+        removeFromKeys(kFxValModeEffectClsid, kFxValCompositeModeEffectClsid);
     }
 
     RegCloseKey(hFx);
@@ -715,7 +784,7 @@ void printUsage() {
         "PeakSwap.Installer.exe\n"
         "Usage:\n"
         "  PeakSwap.Installer.exe --status <deviceId>\n"
-        "  PeakSwap.Installer.exe --install <deviceId> [--dll <path>]\n"
+        "  PeakSwap.Installer.exe --install <deviceId> [--dll <path>] [--mode efx|mfx]\n"
         "  PeakSwap.Installer.exe --uninstall <deviceId>\n"
         "  PeakSwap.Installer.exe --self-test\n");
 }
@@ -737,12 +806,15 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (cmd == L"--install" && argc >= 3) {
         std::filesystem::path dllPath = getExeDir() / L"PeakSwap.APO.dll";
+        bool useMfxMode = false;
         for (int i = 3; i + 1 < argc; ++i) {
             if (std::wstring(argv[i]) == L"--dll") {
                 dllPath = argv[i + 1];
+            } else if (std::wstring(argv[i]) == L"--mode") {
+                useMfxMode = equalsInsensitive(argv[i + 1], L"mfx");
             }
         }
-        return installForDevice(argv[2], dllPath);
+        return installForDevice(argv[2], dllPath, useMfxMode);
     }
     if (cmd == L"--uninstall" && argc >= 3) {
         return uninstallForDevice(argv[2]);

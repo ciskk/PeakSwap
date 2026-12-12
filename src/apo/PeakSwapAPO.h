@@ -66,17 +66,21 @@ public:
 
 private:
     HRESULT validateOrSuggestFormat(
+        const char* direction,
         IAudioMediaType* pOppositeFormat,
         IAudioMediaType* pRequestedFormat,
         IAudioMediaType** ppSupportedFormat) const;
 
+    static bool isSupportedUncompressedGeometry(const UNCOMPRESSEDAUDIOFORMAT& fmt) noexcept;
     static bool isSupportedFloatFormat(const UNCOMPRESSEDAUDIOFORMAT& fmt) noexcept;
     void pollSharedConfig() noexcept;
 
     std::atomic<ULONG> refCount_{1};
+    IUnknown* ftm_ = nullptr;
     bool initialized_ = false;
     bool discoveryOnly_ = false;
     bool locked_ = false;
+    std::atomic<bool> loggedFirstProcess_{false};
 
     uint32_t sampleRate_ = 48000;
     uint32_t channels_ = 2;

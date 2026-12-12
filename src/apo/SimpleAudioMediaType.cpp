@@ -111,13 +111,18 @@ HRESULT STDMETHODCALLTYPE SimpleAudioMediaType::IsEqual(IAudioMediaType* pIAudio
         return S_FALSE;
     }
 
+    const bool maskEqual =
+        (other.dwChannelMask == uaf_.dwChannelMask) ||
+        (other.dwChannelMask == 0) ||
+        (uaf_.dwChannelMask == 0);
+
     const bool equal =
         (other.guidFormatType == uaf_.guidFormatType) &&
         (other.dwSamplesPerFrame == uaf_.dwSamplesPerFrame) &&
         (other.dwBytesPerSampleContainer == uaf_.dwBytesPerSampleContainer) &&
         (other.dwValidBitsPerSample == uaf_.dwValidBitsPerSample) &&
         (std::abs(other.fFramesPerSecond - uaf_.fFramesPerSecond) < 0.5f) &&
-        (other.dwChannelMask == uaf_.dwChannelMask);
+        maskEqual;
 
     if (equal) {
         *pdwFlags = AUDIOMEDIATYPE_EQUAL_FORMAT_TYPES |

@@ -480,13 +480,17 @@ void SettingsWindow::paint(HDC hdc) {
             apoTxt = L"● APO Ativo (Tempo Real)";
             apoCol = kColEmeraldHi;
             apoBdr = kColEmerald;
-        } else if (state_.apoStatus == ApoUiStatus::InstalledStandby) {
+        } else if (state_.apoStatus == ApoUiStatus::ConnectedStandby) {
             apoTxt = L"● APO Conectado";
             apoCol = kColCyan;
             apoBdr = kColCardBorder;
+        } else if (state_.apoStatus == ApoUiStatus::RegisteredNotLoaded) {
+            apoTxt = L"⚠ APO Aguardando áudio";
+            apoCol = kColAmber;
+            apoBdr = kColAmber;
         }
 
-        RECT apoBadge{ w - margin - scale(178), curY + scale(6), w - margin, curY + scale(30) };
+        RECT apoBadge{ w - margin - scale(186), curY + scale(6), w - margin, curY + scale(30) };
         fillRoundRect(hdc, apoBadge, scale(10), kColCard, apoBdr);
         drawText(apoTxt, apoBadge, fontBadge_, apoCol, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
@@ -579,18 +583,34 @@ void SettingsWindow::paint(HDC hdc) {
             leftX + cardPad, leftR - cardPad, ly + scale(164),
             0.0f, 1.0f, state_.masterVolumeScalar, 0.01f, kColEmerald, false, true);
 
-        // 1-Click APO Install / Restore Button
-        RECT apoBtnR{ leftX + cardPad, ly + scale(210), leftR - cardPad, ly + scale(240) };
+        // 1-Click APO Install / Update / Restore Buttons
         const bool isInstalled = (state_.apoStatus != ApoUiStatus::NotInstalled);
-        const COLORREF btnBg = isInstalled
-            ? (hoverButtonId_ == kCtrlApoAction ? kColRowHover : kColCardInner)
-            : (hoverButtonId_ == kCtrlApoAction ? kColEmerald : kColRowActive);
-        const COLORREF btnBdr = isInstalled ? kColCardBorder : kColEmerald;
-        fillRoundRect(hdc, apoBtnR, scale(8), btnBg, btnBdr);
-        drawText(
-            isInstalled ? L"Restaurar Áudio Original (Remover APO)" : L"Ativar Motor APO neste Dispositivo (Admin)",
-            apoBtnR, fontBadge_, kColText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        buttons_.push_back(ButtonHit{ kCtrlApoAction, apoBtnR, state_.activeDeviceId, L"" });
+        if (!isInstalled) {
+            RECT apoBtnR{ leftX + cardPad, ly + scale(210), leftR - cardPad, ly + scale(240) };
+            const COLORREF btnBg = (hoverButtonId_ == kCtrlApoAction) ? kColEmerald : kColRowActive;
+            fillRoundRect(hdc, apoBtnR, scale(8), btnBg, kColEmerald);
+            drawText(
+                L"Ativar Motor APO neste Dispositivo (Admin)",
+                apoBtnR, fontBadge_, kColText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            buttons_.push_back(ButtonHit{ kCtrlApoAction, apoBtnR, state_.activeDeviceId, L"" });
+        } else {
+            const int availBtnW = (leftR - cardPad) - (leftX + cardPad);
+            const int btnGap = scale(8);
+            const int halfW = (availBtnW - btnGap) / 2;
+            RECT updR{ leftX + cardPad, ly + scale(210), leftX + cardPad + halfW, ly + scale(240) };
+            RECT rstR{ updR.right + btnGap, ly + scale(210), leftR - cardPad, ly + scale(240) };
+
+            const COLORREF updBg = (hoverButtonId_ == kCtrlApoUpdate) ? kColRowTarget : kColCardInner;
+            const COLORREF updBdr = (state_.apoStatus == ApoUiStatus::RegisteredNotLoaded) ? kColAmber : kColCyan;
+            fillRoundRect(hdc, updR, scale(8), updBg, updBdr);
+            drawText(L"Atualizar APO (Admin)", updR, fontBadge_, kColText, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            buttons_.push_back(ButtonHit{ kCtrlApoUpdate, updR, state_.activeDeviceId, L"" });
+
+            const COLORREF rstBg = (hoverButtonId_ == kCtrlApoAction) ? kColRowHover : kColCardInner;
+            fillRoundRect(hdc, rstR, scale(8), rstBg, kColCardBorder);
+            drawText(L"Restaurar Original", rstR, fontBadge_, kColMuted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            buttons_.push_back(ButtonHit{ kCtrlApoAction, rstR, state_.activeDeviceId, L"" });
+        }
 
         ly += cardH + scale(12);
     }
@@ -933,6 +953,10 @@ void SettingsWindow::handleMouseDown(int x, int y) {
         } else if (b.id == kCtrlApoAction) {
             if (callbacks_.onToggleApoInstall) {
                 callbacks_.onToggleApoInstall(state_.apoStatus == ApoUiStatus::NotInstalled);
+            }
+        } else if (b.id == kCtrlApoUpdate) {
+            if (callbacks_.onToggleApoInstall) {
+                callbacks_.onToggleApoInstall(true);
             }
         } else if (b.id == kCtrlRefreshWindows) {
             if (callbacks_.onRefreshOpenWindows) {

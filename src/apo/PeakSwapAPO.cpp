@@ -9,18 +9,78 @@
 #include <propvarutil.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 
 namespace peakswap::apo {
 
+namespace {
+
+void appendApoTrace(const char* fmt, ...) noexcept {
+    HANDLE hFile = CreateFileW(
+        kApoTraceLogPath,
+        FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    LARGE_INTEGER sz{};
+    if (GetFileSizeEx(hFile, &sz) && sz.QuadPart > 262144) {
+        CloseHandle(hFile);
+        return;
+    }
+
+    char msgBuf[512]{};
+    va_list args;
+    va_start(args, fmt);
+    const int msgLen = std::vsnprintf(msgBuf, sizeof(msgBuf), fmt, args);
+    va_end(args);
+
+    if (msgLen > 0) {
+        char lineBuf[600]{};
+        const int lineLen = std::snprintf(
+            lineBuf,
+            sizeof(lineBuf),
+            "[pid=%lu t=%llu] %s\r\n",
+            static_cast<unsigned long>(GetCurrentProcessId()),
+            static_cast<unsigned long long>(GetTickCount64()),
+            msgBuf);
+        if (lineLen > 0) {
+            DWORD written = 0;
+            WriteFile(hFile, lineBuf, static_cast<DWORD>(lineLen), &written, nullptr);
+        }
+    }
+
+    CloseHandle(hFile);
+}
+
+const char* subtypeTag(const GUID& g) noexcept {
+    if (g == kSubtypeIeeeFloat) return "FLOAT32";
+    if (g == kSubtypePcm) return "PCM";
+    return "OTHER";
+}
+
+} // namespace
+
 std::atomic<ULONG> g_apoObjectCount{0};
 
 PeakSwapAPO::PeakSwapAPO() {
     ++g_apoObjectCount;
+    CoCreateFreeThreadedMarshaler(static_cast<IAudioProcessingObject*>(this), &ftm_);
 }
 
 PeakSwapAPO::~PeakSwapAPO() {
+    if (ftm_) {
+        ftm_->Release();
+        ftm_ = nullptr;
+    }
     shmHost_.close();
     --g_apoObjectCount;
 }
@@ -54,6 +114,9 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::QueryInterface(REFIID riid, void** ppvObj
         *ppvObject = static_cast<IAudioSystemEffects2*>(this);
         AddRef();
         return S_OK;
+    }
+    if (riid == IID_IMarshal && ftm_) {
+        return ftm_->QueryInterface(riid, ppvObject);
     }
 
     *ppvObject = nullptr;
@@ -131,11 +194,13 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::Initialize(UINT32 cbDataSize, BYTE* pbyDa
         return APOERR_ALREADY_INITIALIZED;
     }
     if (!pbyData || cbDataSize < sizeof(APOInitBaseStruct)) {
+        appendApoTrace("Initialize FAILED: invalid args cb=%u", cbDataSize);
         return E_INVALIDARG;
     }
 
     const auto* baseInit = reinterpret_cast<const APOInitBaseStruct*>(pbyData);
     if (baseInit->clsid != CLSID_PeakSwapAPO) {
+        appendApoTrace("Initialize FAILED: wrong CLSID");
         return APOERR_INVALID_APO_CLSID;
     }
 
@@ -144,6 +209,7 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::Initialize(UINT32 cbDataSize, BYTE* pbyDa
         if (sysFx2->InitializeForDiscoveryOnly) {
             discoveryOnly_ = true;
             initialized_ = true;
+            appendApoTrace("Initialize discoveryOnly=1 cb=%u -> S_OK", cbDataSize);
             return S_OK;
         }
     }
@@ -164,36 +230,63 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::Initialize(UINT32 cbDataSize, BYTE* pbyDa
         if (endpointGuid.empty() && sysFx->pDeviceCollection) {
             UINT count = 0;
             if (SUCCEEDED(sysFx->pDeviceCollection->GetCount(&count)) && count > 0) {
-                IMMDevice* dev = nullptr;
-                if (SUCCEEDED(sysFx->pDeviceCollection->Item(0, &dev)) && dev) {
-                    LPWSTR rawId = nullptr;
-                    if (SUCCEEDED(dev->GetId(&rawId)) && rawId) {
-                        endpointGuid = rawId;
-                        CoTaskMemFree(rawId);
+                std::wstring firstValid;
+                for (UINT i = 0; i < count; ++i) {
+                    IMMDevice* dev = nullptr;
+                    if (SUCCEEDED(sysFx->pDeviceCollection->Item(i, &dev)) && dev) {
+                        LPWSTR rawId = nullptr;
+                        if (SUCCEEDED(dev->GetId(&rawId)) && rawId) {
+                            std::wstring idStr(rawId);
+                            CoTaskMemFree(rawId);
+                            if (idStr.rfind(L"{0.0.0.", 0) == 0) {
+                                endpointGuid = std::move(idStr);
+                                dev->Release();
+                                break;
+                            }
+                            if (firstValid.empty() && !extractEndpointGuidLower(idStr).empty()) {
+                                firstValid = std::move(idStr);
+                            }
+                        }
+                        dev->Release();
                     }
-                    dev->Release();
+                }
+                if (endpointGuid.empty()) {
+                    endpointGuid = std::move(firstValid);
                 }
             }
         }
     }
 
-    shmHost_.openOrCreate(endpointGuid);
+    const bool shmOk = shmHost_.openOrCreate(endpointGuid);
+    const std::wstring normGuid = extractEndpointGuidLower(endpointGuid);
+    appendApoTrace(
+        "Initialize cb=%u guid='%ls' shmOk=%d localFallback=%d",
+        cbDataSize,
+        normGuid.empty() ? L"<default>" : normGuid.c_str(),
+        shmOk ? 1 : 0,
+        shmHost_.isUsingLocalFallback() ? 1 : 0);
+
     lastConfigVersion_ = 0;
     initialized_ = true;
     return S_OK;
+}
+
+bool PeakSwapAPO::isSupportedUncompressedGeometry(const UNCOMPRESSEDAUDIOFORMAT& fmt) noexcept {
+    return (fmt.dwSamplesPerFrame >= 1u) &&
+           (fmt.dwSamplesPerFrame <= dsp::kMaxChannels) &&
+           (fmt.fFramesPerSecond >= 8000.0f) &&
+           (fmt.fFramesPerSecond <= 384000.0f);
 }
 
 bool PeakSwapAPO::isSupportedFloatFormat(const UNCOMPRESSEDAUDIOFORMAT& fmt) noexcept {
     return (fmt.guidFormatType == kSubtypeIeeeFloat) &&
            (fmt.dwBytesPerSampleContainer == sizeof(float)) &&
            (fmt.dwValidBitsPerSample == 32u) &&
-           (fmt.dwSamplesPerFrame >= 1u) &&
-           (fmt.dwSamplesPerFrame <= dsp::kMaxChannels) &&
-           (fmt.fFramesPerSecond >= 8000.0f) &&
-           (fmt.fFramesPerSecond <= 384000.0f);
+           isSupportedUncompressedGeometry(fmt);
 }
 
 HRESULT PeakSwapAPO::validateOrSuggestFormat(
+    const char* direction,
     IAudioMediaType* pOppositeFormat,
     IAudioMediaType* pRequestedFormat,
     IAudioMediaType** ppSupportedFormat) const {
@@ -206,71 +299,107 @@ HRESULT PeakSwapAPO::validateOrSuggestFormat(
 
     BOOL reqCompressed = TRUE;
     if (FAILED(pRequestedFormat->IsCompressedFormat(&reqCompressed)) || reqCompressed) {
+        appendApoTrace("%s FAILED: compressed requested format", direction);
         return APOERR_FORMAT_NOT_SUPPORTED;
     }
 
     UNCOMPRESSEDAUDIOFORMAT reqFmt{};
     if (FAILED(pRequestedFormat->GetUncompressedAudioFormat(&reqFmt))) {
+        appendApoTrace("%s FAILED: GetUncompressedAudioFormat(req)", direction);
         return APOERR_FORMAT_NOT_SUPPORTED;
     }
 
     if (pOppositeFormat) {
         BOOL oppCompressed = TRUE;
         if (FAILED(pOppositeFormat->IsCompressedFormat(&oppCompressed)) || oppCompressed) {
+            appendApoTrace("%s FAILED: compressed opposite format", direction);
             return APOERR_FORMAT_NOT_SUPPORTED;
         }
         UNCOMPRESSEDAUDIOFORMAT oppFmt{};
-        if (FAILED(pOppositeFormat->GetUncompressedAudioFormat(&oppFmt)) || !isSupportedFloatFormat(oppFmt)) {
+        if (FAILED(pOppositeFormat->GetUncompressedAudioFormat(&oppFmt)) || !isSupportedUncompressedGeometry(oppFmt)) {
+            appendApoTrace(
+                "%s FAILED: unsupported opposite ch=%u sr=%.0f",
+                direction, oppFmt.dwSamplesPerFrame, oppFmt.fFramesPerSecond);
             return APOERR_FORMAT_NOT_SUPPORTED;
         }
+
+        const bool maskCompatible =
+            (oppFmt.dwChannelMask == 0) ||
+            (reqFmt.dwChannelMask == 0) ||
+            (reqFmt.dwChannelMask == oppFmt.dwChannelMask);
 
         const bool exactWithOpposite =
             isSupportedFloatFormat(reqFmt) &&
             (reqFmt.dwSamplesPerFrame == oppFmt.dwSamplesPerFrame) &&
             (std::abs(reqFmt.fFramesPerSecond - oppFmt.fFramesPerSecond) < 0.5f) &&
-            (oppFmt.dwChannelMask == 0 || reqFmt.dwChannelMask == oppFmt.dwChannelMask);
+            maskCompatible;
 
         if (exactWithOpposite) {
             pRequestedFormat->AddRef();
             *ppSupportedFormat = pRequestedFormat;
+            appendApoTrace(
+                "%s S_OK (opp=%s/%uch/%.0fHz/%ubits, req=%s/%uch/%.0fHz/%ubits)",
+                direction,
+                subtypeTag(oppFmt.guidFormatType), oppFmt.dwSamplesPerFrame, oppFmt.fFramesPerSecond, oppFmt.dwValidBitsPerSample,
+                subtypeTag(reqFmt.guidFormatType), reqFmt.dwSamplesPerFrame, reqFmt.fFramesPerSecond, reqFmt.dwValidBitsPerSample);
             return S_OK;
         }
 
         const uint32_t targetRate = static_cast<uint32_t>(std::lround(oppFmt.fFramesPerSecond));
         const HRESULT hrCreate = SimpleAudioMediaType::createFloat32(
             targetRate, oppFmt.dwSamplesPerFrame, oppFmt.dwChannelMask, ppSupportedFormat);
-        return SUCCEEDED(hrCreate) ? S_FALSE : hrCreate;
+        const HRESULT hrOut = SUCCEEDED(hrCreate) ? S_FALSE : hrCreate;
+        appendApoTrace(
+            "%s -> 0x%08lX (opp=%s/%uch/%.0fHz/%ubits, req=%s/%uch/%.0fHz/%ubits)",
+            direction,
+            static_cast<unsigned long>(hrOut),
+            subtypeTag(oppFmt.guidFormatType), oppFmt.dwSamplesPerFrame, oppFmt.fFramesPerSecond, oppFmt.dwValidBitsPerSample,
+            subtypeTag(reqFmt.guidFormatType), reqFmt.dwSamplesPerFrame, reqFmt.fFramesPerSecond, reqFmt.dwValidBitsPerSample);
+        return hrOut;
     }
 
-    if (reqFmt.dwSamplesPerFrame < 1u || reqFmt.dwSamplesPerFrame > dsp::kMaxChannels ||
-        reqFmt.fFramesPerSecond < 8000.0f || reqFmt.fFramesPerSecond > 384000.0f) {
+    if (!isSupportedUncompressedGeometry(reqFmt)) {
+        appendApoTrace(
+            "%s FAILED (no opp): req=%s/%uch/%.0fHz/%ubits",
+            direction,
+            subtypeTag(reqFmt.guidFormatType), reqFmt.dwSamplesPerFrame, reqFmt.fFramesPerSecond, reqFmt.dwValidBitsPerSample);
         return APOERR_FORMAT_NOT_SUPPORTED;
     }
 
     if (isSupportedFloatFormat(reqFmt)) {
         pRequestedFormat->AddRef();
         *ppSupportedFormat = pRequestedFormat;
+        appendApoTrace(
+            "%s S_OK (no opp): req=%s/%uch/%.0fHz/%ubits",
+            direction,
+            subtypeTag(reqFmt.guidFormatType), reqFmt.dwSamplesPerFrame, reqFmt.fFramesPerSecond, reqFmt.dwValidBitsPerSample);
         return S_OK;
     }
 
     const uint32_t targetRate = static_cast<uint32_t>(std::lround(reqFmt.fFramesPerSecond));
     const HRESULT hrCreate = SimpleAudioMediaType::createFloat32(
         targetRate, reqFmt.dwSamplesPerFrame, reqFmt.dwChannelMask, ppSupportedFormat);
-    return SUCCEEDED(hrCreate) ? S_FALSE : hrCreate;
+    const HRESULT hrOut = SUCCEEDED(hrCreate) ? S_FALSE : hrCreate;
+    appendApoTrace(
+        "%s -> 0x%08lX (no opp): req=%s/%uch/%.0fHz/%ubits",
+        direction,
+        static_cast<unsigned long>(hrOut),
+        subtypeTag(reqFmt.guidFormatType), reqFmt.dwSamplesPerFrame, reqFmt.fFramesPerSecond, reqFmt.dwValidBitsPerSample);
+    return hrOut;
 }
 
 HRESULT STDMETHODCALLTYPE PeakSwapAPO::IsInputFormatSupported(
     IAudioMediaType* pOppositeFormat,
     IAudioMediaType* pRequestedInputFormat,
     IAudioMediaType** ppSupportedInputFormat) {
-    return validateOrSuggestFormat(pOppositeFormat, pRequestedInputFormat, ppSupportedInputFormat);
+    return validateOrSuggestFormat("IsInputFormatSupported", pOppositeFormat, pRequestedInputFormat, ppSupportedInputFormat);
 }
 
 HRESULT STDMETHODCALLTYPE PeakSwapAPO::IsOutputFormatSupported(
     IAudioMediaType* pOppositeFormat,
     IAudioMediaType* pRequestedOutputFormat,
     IAudioMediaType** ppSupportedOutputFormat) {
-    return validateOrSuggestFormat(pOppositeFormat, pRequestedOutputFormat, ppSupportedOutputFormat);
+    return validateOrSuggestFormat("IsOutputFormatSupported", pOppositeFormat, pRequestedOutputFormat, ppSupportedOutputFormat);
 }
 
 HRESULT STDMETHODCALLTYPE PeakSwapAPO::GetInputChannelCount(UINT32* pu32ChannelCount) {
@@ -298,6 +427,7 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::LockForProcess(
     if (u32NumInputConnections != 1 || u32NumOutputConnections != 1 ||
         !ppInputConnections || !ppOutputConnections ||
         !ppInputConnections[0] || !ppOutputConnections[0]) {
+        appendApoTrace("LockForProcess FAILED: connections in=%u out=%u", u32NumInputConnections, u32NumOutputConnections);
         return APOERR_NUM_CONNECTIONS_INVALID;
     }
 
@@ -305,9 +435,11 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::LockForProcess(
     const APO_CONNECTION_DESCRIPTOR* outDesc = ppOutputConnections[0];
     if (inDesc->u32Signature != APO_CONNECTION_DESCRIPTOR_SIGNATURE ||
         outDesc->u32Signature != APO_CONNECTION_DESCRIPTOR_SIGNATURE) {
+        appendApoTrace("LockForProcess FAILED: bad descriptor signature");
         return E_INVALIDARG;
     }
     if (!inDesc->pFormat || !outDesc->pFormat) {
+        appendApoTrace("LockForProcess FAILED: null pFormat");
         return APOERR_INVALID_CONNECTION_FORMAT;
     }
 
@@ -317,11 +449,13 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::LockForProcess(
         FAILED(outDesc->pFormat->GetUncompressedAudioFormat(&outFmt)) ||
         !isSupportedFloatFormat(inFmt) ||
         !isSupportedFloatFormat(outFmt)) {
+        appendApoTrace("LockForProcess FAILED: non-float32 format");
         return APOERR_INVALID_CONNECTION_FORMAT;
     }
 
     if (inFmt.dwSamplesPerFrame != outFmt.dwSamplesPerFrame ||
         std::abs(inFmt.fFramesPerSecond - outFmt.fFramesPerSecond) >= 0.5f) {
+        appendApoTrace("LockForProcess FAILED: in/out mismatch");
         return APOERR_INVALID_CONNECTION_FORMAT;
     }
 
@@ -342,7 +476,10 @@ HRESULT STDMETHODCALLTYPE PeakSwapAPO::LockForProcess(
     heldPeakIn_ = 0.0f;
     heldPeakOut_ = 0.0f;
     heldGainReductionDb_ = 0.0f;
+    loggedFirstProcess_.store(false, std::memory_order_relaxed);
     locked_ = true;
+
+    appendApoTrace("LockForProcess S_OK sr=%u ch=%u maxFrames=%u", sampleRate_, channels_, inDesc->u32MaxFrameCount);
     return S_OK;
 }
 
@@ -393,9 +530,22 @@ void STDMETHODCALLTYPE PeakSwapAPO::APOProcess(
     const APO_CONNECTION_PROPERTY* inProp = ppInputConnections[0];
     APO_CONNECTION_PROPERTY* outProp = ppOutputConnections[0];
 
-    if (inProp->u32Signature != APO_CONNECTION_PROPERTY_SIGNATURE ||
-        outProp->u32Signature != APO_CONNECTION_PROPERTY_SIGNATURE) {
+    const bool validInSig = (inProp->u32Signature == APO_CONNECTION_PROPERTY_SIGNATURE) ||
+                            (inProp->u32Signature == APO_CONNECTION_PROPERTY_V2_SIGNATURE);
+    const bool validOutSig = (outProp->u32Signature == APO_CONNECTION_PROPERTY_SIGNATURE) ||
+                             (outProp->u32Signature == APO_CONNECTION_PROPERTY_V2_SIGNATURE);
+    if (!validInSig || !validOutSig) {
         return;
+    }
+
+    if (!loggedFirstProcess_.exchange(true, std::memory_order_relaxed)) {
+        appendApoTrace(
+            "APOProcess first frame: sigIn=0x%08lX sigOut=0x%08lX flags=%d frames=%u shm=%d",
+            static_cast<unsigned long>(inProp->u32Signature),
+            static_cast<unsigned long>(outProp->u32Signature),
+            static_cast<int>(inProp->u32BufferFlags),
+            inProp->u32ValidFrameCount,
+            shmHost_.state() ? 1 : 0);
     }
 
     pollSharedConfig();

@@ -30,6 +30,7 @@ enum MenuCommandId {
     kCmdToggleSwitchComms = 1004,
     kCmdToggleAutostart = 1005,
     kCmdExit = 1006,
+    kCmdUpdateApo = 1007,
     kCmdSelectDeviceBase = 2000
 };
 
@@ -268,9 +269,9 @@ void TrayApp::reconnectIpcAndPush() {
 ApoUiStatus TrayApp::computeApoStatus() const {
     if (ipcClient_.isConnected()) {
         const bool activeRecently = (lastHeartbeatChangeTick_ != 0) && ((GetTickCount64() - lastHeartbeatChangeTick_) < 2500);
-        return activeRecently ? ApoUiStatus::ActiveProcessing : ApoUiStatus::InstalledStandby;
+        return activeRecently ? ApoUiStatus::ActiveProcessing : ApoUiStatus::ConnectedStandby;
     }
-    return currentDeviceApoInstalled_ ? ApoUiStatus::InstalledStandby : ApoUiStatus::NotInstalled;
+    return currentDeviceApoInstalled_ ? ApoUiStatus::RegisteredNotLoaded : ApoUiStatus::NotInstalled;
 }
 
 void TrayApp::updateTrayVisuals() {
@@ -472,6 +473,9 @@ void TrayApp::showContextMenu(POINT anchorPt) {
     AppendMenuW(menu, MF_STRING | (protOn ? MF_CHECKED : MF_UNCHECKED), kCmdToggleLimiter, L"Abafador de Tiros Ativo (Ctrl+Alt+L)");
 
     const bool apoInstalled = (computeApoStatus() != ApoUiStatus::NotInstalled);
+    if (apoInstalled) {
+        AppendMenuW(menu, MF_STRING, kCmdUpdateApo, L"Atualizar / Reinstalar Motor APO (Admin)...");
+    }
     AppendMenuW(
         menu,
         MF_STRING,
@@ -502,6 +506,8 @@ void TrayApp::showContextMenu(POINT anchorPt) {
         settingsWnd_.showAndFocus();
     } else if (cmd == kCmdToggleLimiter) {
         onMiddleClickToggleProtection();
+    } else if (cmd == kCmdUpdateApo) {
+        onToggleApoInstall(true);
     } else if (cmd == kCmdToggleApoInstall) {
         onToggleApoInstall(!apoInstalled);
     } else if (cmd == kCmdToggleSwitchComms) {
@@ -598,6 +604,7 @@ LRESULT TrayApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (!ipcClient_.isConnected()) {
                 if (ipcClient_.connectForDevice(defId)) {
                     evaluateAndPushEffectiveConfig();
+                    syncSettingsState();
                 }
             }
 

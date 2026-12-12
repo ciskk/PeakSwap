@@ -13,8 +13,9 @@ namespace peakswap::tray {
 
 enum class ApoUiStatus {
     NotInstalled = 0,
-    InstalledStandby = 1,
-    ActiveProcessing = 2
+    RegisteredNotLoaded = 1,
+    ConnectedStandby = 2,
+    ActiveProcessing = 3
 };
 
 struct LiveMeterTelemetry {
@@ -88,6 +89,7 @@ private:
         kCtrlRefreshWindows = 26,
         kCtrlClearTarget = 27,
         kCtrlHideToTray = 28,
+        kCtrlApoUpdate = 29,
 
         kCtrlDeviceBase = 100,
         kCtrlFavBase = 200,

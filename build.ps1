@@ -38,7 +38,7 @@ if ($CmakeCmd) {
 }
 
 $BuildDir = Join-Path $ProjectRoot "build"
-$CmdLine = "`"$Vcvars`" >nul && `"$Cmake`" -S `"$ProjectRoot`" -B `"$BuildDir`" -G Ninja -DCMAKE_MAKE_PROGRAM=`"$Ninja`" -DCMAKE_BUILD_TYPE=Release && `"$Cmake`" --build `"$BuildDir`""
+$CmdLine = "`"$Vcvars`" >nul && `"$Cmake`" -S `"$ProjectRoot`" -B `"$BuildDir`" -G Ninja -DCMAKE_MAKE_PROGRAM=`"$Ninja`" -DCMAKE_BUILD_TYPE=Release && `"$Cmake`" --build `"$BuildDir`" --clean-first"
 
 Write-Host "Configuring and building PeakSwap (Release x64)..."
 cmd /c $CmdLine

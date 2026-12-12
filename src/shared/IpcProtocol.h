@@ -45,13 +45,18 @@ inline constexpr PROPERTYKEY kPkeyAudioEndpointGuid = {
 
 // Registry value names under MMDevices\Audio\Render\{guid}\FxProperties
 inline constexpr const wchar_t* kFxValDisableSysFx = L"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+inline constexpr const wchar_t* kFxValModeEffectClsid = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6";
 inline constexpr const wchar_t* kFxValEndpointEffectClsid = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
+inline constexpr const wchar_t* kFxValCompositeModeEffectClsid = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14";
 inline constexpr const wchar_t* kFxValCompositeEndpointEffectClsid = L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15";
+inline constexpr const wchar_t* kFxValMfxProcessingModes = L"{d3993a3f-99c2-4402-b5ec-a92a0367664b},6";
 inline constexpr const wchar_t* kFxValEfxProcessingModes = L"{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
 
 inline constexpr const wchar_t* kInstalledApoDir = L"C:\\Program Files\\PeakSwap";
 inline constexpr const wchar_t* kInstalledApoDllPath = L"C:\\Program Files\\PeakSwap\\PeakSwap.APO.dll";
+inline constexpr const wchar_t* kProgramDataDir = L"C:\\ProgramData\\PeakSwap";
 inline constexpr const wchar_t* kBackupDir = L"C:\\ProgramData\\PeakSwap\\backups";
+inline constexpr const wchar_t* kApoTraceLogPath = L"C:\\ProgramData\\PeakSwap\\apo_trace.log";
 
 inline std::wstring extractEndpointGuidLower(std::wstring_view rawId) {
     const size_t open = rawId.rfind(L'{');

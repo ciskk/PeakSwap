@@ -146,6 +146,8 @@ void safeRelease(T*& p) {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
     std::filesystem::path exeDir = ".";
@@ -197,12 +199,14 @@ int main(int argc, char** argv) {
 
         if (apo) {
             IUnknown* unk1 = nullptr;
+            IMarshal* marshal = nullptr;
             IAudioProcessingObjectRT* apoRt = nullptr;
             IAudioProcessingObjectConfiguration* apoCfg = nullptr;
             IAudioSystemEffects* sysFx = nullptr;
             IAudioSystemEffects2* sysFx2 = nullptr;
 
             check(SUCCEEDED(apo->QueryInterface(__uuidof(IUnknown), reinterpret_cast<void**>(&unk1))) && unk1 != nullptr, "QI IUnknown");
+            check(SUCCEEDED(apo->QueryInterface(__uuidof(IMarshal), reinterpret_cast<void**>(&marshal))) && marshal != nullptr, "QI IMarshal (Free-Threaded Marshaler)");
             check(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectRT), reinterpret_cast<void**>(&apoRt))) && apoRt != nullptr, "QI IAudioProcessingObjectRT");
             check(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration), reinterpret_cast<void**>(&apoCfg))) && apoCfg != nullptr, "QI IAudioProcessingObjectConfiguration");
             check(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioSystemEffects), reinterpret_cast<void**>(&sysFx))) && sysFx != nullptr, "QI IAudioSystemEffects");
@@ -235,6 +239,7 @@ int main(int argc, char** argv) {
             safeRelease(sysFx);
             safeRelease(apoCfg);
             safeRelease(apoRt);
+            safeRelease(marshal);
             safeRelease(unk1);
             safeRelease(apo);
         }
@@ -263,14 +268,23 @@ int main(int argc, char** argv) {
             check(SUCCEEDED(apo->Initialize(sizeof(init2), reinterpret_cast<BYTE*>(&init2))), "Initialize with endpoint GUID");
             propStore->Release();
 
-            // Format negotiation
+            // Format negotiation (including 24-bit PCM USB headset opposite format!)
             auto* fmtFloat = new TestAudioMediaType(48000, 2, kSubtypeIeeeFloat, 32);
             auto* fmtPcm16 = new TestAudioMediaType(48000, 2, kSubtypePcm, 16);
+            auto* fmtPcm24 = new TestAudioMediaType(48000, 2, kSubtypePcm, 24);
             auto* fmt16Ch = new TestAudioMediaType(48000, 16, kSubtypeIeeeFloat, 32);
 
             IAudioMediaType* suggested = nullptr;
             check(apo->IsInputFormatSupported(nullptr, fmtFloat, &suggested) == S_OK && suggested == fmtFloat,
                   "IsInputFormatSupported 48kHz stereo float32 -> S_OK");
+            safeRelease(suggested);
+
+            check(apo->IsInputFormatSupported(fmtPcm24, fmtFloat, &suggested) == S_OK && suggested == fmtFloat,
+                  "IsInputFormatSupported (opp=24-bit PCM, req=float32) -> S_OK");
+            safeRelease(suggested);
+
+            check(apo->IsInputFormatSupported(fmtPcm24, fmtPcm24, &suggested) == S_FALSE && suggested != nullptr,
+                  "IsInputFormatSupported (opp=24-bit PCM, req=24-bit PCM) -> S_FALSE with float32 suggestion");
             safeRelease(suggested);
 
             check(apo->IsInputFormatSupported(nullptr, fmtPcm16, &suggested) == S_FALSE && suggested != nullptr,
@@ -336,8 +350,56 @@ int main(int argc, char** argv) {
             apoRt->APOProcess(1, inProps, 1, outProps);
             check(outProp.u32BufferFlags == BUFFER_SILENT, "APOProcess handles BUFFER_SILENT");
 
-            // Gunshot transient blocks (-0.5 dBFS + +6 dB preGain -> strictly clamped at -14 dBFS)
-            inProp.u32BufferFlags = BUFFER_VALID;
+            // Test APO_CONNECTION_PROPERTY_V2_SIGNATURE ('ACP2') with live 3-Band EQ (+12 dB Bass @ 80 Hz)
+            DspConfig eqCfg{};
+            eqCfg.bypassAll = false;
+            eqCfg.limiterEnabled = false;
+            eqCfg.eqBassDb = 12.0f;
+            check(client.pushConfig(eqCfg), "SharedMemoryClient pushed +12 dB Bass EQ config");
+
+            APO_CONNECTION_PROPERTY_V2 inPropV2{};
+            inPropV2.property.pBuffer = reinterpret_cast<UINT_PTR>(inBuf.data());
+            inPropV2.property.u32ValidFrameCount = kBlockFrames;
+            inPropV2.property.u32BufferFlags = BUFFER_VALID;
+            inPropV2.property.u32Signature = APO_CONNECTION_PROPERTY_V2_SIGNATURE;
+
+            APO_CONNECTION_PROPERTY_V2 outPropV2{};
+            outPropV2.property.pBuffer = reinterpret_cast<UINT_PTR>(outBuf.data());
+            outPropV2.property.u32ValidFrameCount = 0;
+            outPropV2.property.u32BufferFlags = BUFFER_INVALID;
+            outPropV2.property.u32Signature = APO_CONNECTION_PROPERTY_V2_SIGNATURE;
+
+            APO_CONNECTION_PROPERTY* inPropsV2[1] = { &inPropV2.property };
+            APO_CONNECTION_PROPERTY* outPropsV2[1] = { &outPropV2.property };
+
+            constexpr double kPi = 3.14159265358979323846;
+            double inSqSum = 0.0;
+            double outSqSum = 0.0;
+            uint64_t phaseSample = 0;
+            for (int blk = 0; blk < 20; ++blk) {
+                for (uint32_t f = 0; f < kBlockFrames; ++f) {
+                    const float s = 0.05f * static_cast<float>(std::sin(2.0 * kPi * 80.0 * static_cast<double>(phaseSample++) / 48000.0));
+                    inBuf[f * 2 + 0] = s;
+                    inBuf[f * 2 + 1] = s;
+                    if (blk >= 10) {
+                        inSqSum += static_cast<double>(s) * static_cast<double>(s);
+                    }
+                }
+                apoRt->APOProcess(1, inPropsV2, 1, outPropsV2);
+                if (blk >= 10) {
+                    for (uint32_t f = 0; f < kBlockFrames; ++f) {
+                        const float o = outBuf[f * 2];
+                        outSqSum += static_cast<double>(o) * static_cast<double>(o);
+                    }
+                }
+            }
+            const double eqGainDb = 10.0 * std::log10(std::max(1e-12, outSqSum) / std::max(1e-12, inSqSum));
+            std::cout << "  Measured V2-signature +12dB Bass@80Hz gain=" << eqGainDb << " dB\n";
+            check(outPropV2.property.u32BufferFlags == BUFFER_VALID && eqGainDb > 8.0,
+                  "APOProcess (V2 signature 'ACP2') applied live +12 dB Bass EQ");
+
+            // Gunshot transient blocks using V2 signature (-0.5 dBFS + +6 dB preGain -> strictly clamped at -14 dBFS)
+            check(client.pushConfig(liveCfg), "SharedMemoryClient pushed live limiter config");
             const float shotAmp = dsp::dbToLinear(-0.5f);
             float maxOutObserved = 0.0f;
             float minObservedGrDb = 0.0f;
@@ -348,7 +410,7 @@ int main(int argc, char** argv) {
                     inBuf[f * 2 + 0] = s;
                     inBuf[f * 2 + 1] = s * 0.8f;
                 }
-                apoRt->APOProcess(1, inProps, 1, outProps);
+                apoRt->APOProcess(1, inPropsV2, 1, outPropsV2);
                 for (float v : outBuf) {
                     maxOutObserved = std::max(maxOutObserved, std::abs(v));
                 }
@@ -363,8 +425,8 @@ int main(int argc, char** argv) {
             check(SUCCEEDED(apo->GetLatency(&latHns)) && latHns == 15000, "GetLatency == 15000 (1.5 ms)");
 
             const float ceilingLin = dsp::dbToLinear(-14.0f);
-            check(outProp.u32BufferFlags == BUFFER_VALID && maxOutObserved <= ceilingLin + 1.0e-4f,
-                  "APOProcess clamped loud gunshots strictly <= -14 dBFS");
+            check(outPropV2.property.u32BufferFlags == BUFFER_VALID && maxOutObserved <= ceilingLin + 1.0e-4f,
+                  "APOProcess (V2 signature 'ACP2') clamped loud gunshots strictly <= -14 dBFS");
 
             DspTelemetry tel{};
             uint64_t hb = 0;
@@ -379,6 +441,7 @@ int main(int argc, char** argv) {
 
             fmtFloat->Release();
             fmtPcm16->Release();
+            fmtPcm24->Release();
             fmt16Ch->Release();
             safeRelease(apoCfg);
             safeRelease(apoRt);
