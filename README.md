@@ -21,9 +21,9 @@
 
 - **Troca Instantânea de Saída (`⇄`)**: Clique com o botão esquerdo no ícone da bandeja (ou pressione `Ctrl+Alt+S`) para alternar entre suas saídas favoritas (ex.: Headset ↔ Caixa de Som) via Windows Core Audio (`IPolicyConfig`), carregando automaticamente o perfil salvo de cada dispositivo.
 - **Abafador de Tiros por Altura (`PeakLimiter`)**: Limiter *brickwall* com *lookahead* de **1,5 ms** e *stereo/multi-channel linking*. Segura picos violentos de tiros e explosões sem reduzir passos nem distorcer a direção 3D do áudio.
-- **Boost de Passos + Equalizador de 3 Bandas**: Pré-ganho suave (`0` a `+12 dB`) e controles diretos de **Graves** (120 Hz), **Médios** (1 kHz) e **Agudos** (6 kHz) de `-12 dB` a `+12 dB`.
-- **Janela Completa de Configurações (`SettingsWindow`)**: Ao clicar em **Configurações Avançadas...** (ou abrir o atalho novamente), abre uma janela real do Windows com layout escuro em duas colunas: saídas favoritas, medidor duplo (Entrada vs. Saída), marcador vermelho de Teto Máximo, `Corte: -X.X dB`, Release, EQ de 3 bandas e perfis salvos por dispositivo.
-- **Filtro por Janela / Aplicativo Alvo**: Selecione uma janela específica aberta (ex.: `TslGame.exe`) e escolha entre **Todos os Apps**, **Só ao Focar** (pausa automaticamente ao dar `Alt+Tab`) ou **Enquanto Aberto**, além de ajustar o volume individual do aplicativo alvo.
+- **Realce de Passos + Equalizador de 3 Bandas**: Pré-ganho suave (`0` a `+12 dB`) e controles diretos de **Graves**, **Médios** e **Agudos** de `-12 dB` a `+12 dB`.
+- **Interface Minimalista com GDI+ (`SettingsWindow`)**: Ao abrir as configurações, exibe uma janela limpa e anti-serrilhada em duas colunas: seleção rápida de **Saída de Áudio** (com favoritos `★`), seletor de **Aplicativo**, medidor ao vivo com **Limite de Tiros** e **Realce de Passos**, e **Equalizador** de 3 bandas.
+- **Volume Dinâmico por Contexto + Filtro por Janela**: Com **Todas as janelas** selecionado, o controle principal exibe **Volume Geral** do dispositivo; ao clicar em um aplicativo aberto, o controle muda automaticamente para **Volume da Janela** (com suporte a apps multi-processo) e permite escolher entre **Só em foco** ou **Sempre aberto**.
 - **Ativação e Restauração em 1 Clique**: Instala o filtro oficial do Windows apenas no dispositivo escolhido, salva backup automático do registro e permite restaurar o áudio original em 1 clique.
 
 ---
@@ -58,9 +58,9 @@ O script compila todos os alvos em **Release x64** dentro de `build/` e executa 
 
 1. Execute `.\build\PeakSwap.exe`.
 2. Selecione seu fone de ouvido (clique esquerdo no ícone da bandeja ou pelo menu do botão direito).
-3. Abra **Configurações Avançadas...** e clique em **"Ativar Motor APO neste Dispositivo (Admin)"** (aceite o prompt UAC).
-4. Ajuste o **Teto Máximo** e o **Boost de Passos** ouvindo o efeito ao vivo sem atraso.
-5. Para desfazer tudo a qualquer momento, clique em **"Restaurar Áudio Original (Remover APO)"**.
+3. Abra **Configurações Avançadas...** e clique em **Ativar motor** no topo (ou **Instalar motor de áudio (Admin)** no rodapé) e aceite o prompt UAC.
+4. Ajuste **Limite de Tiros** e **Realce de Passos** ouvindo o efeito ao vivo sem atraso.
+5. Para desfazer tudo a qualquer momento, clique em **Remover motor**.
 
 ---
 

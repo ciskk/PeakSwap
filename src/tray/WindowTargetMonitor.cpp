@@ -92,6 +92,7 @@ bool isAltTabCandidate(HWND hwnd) {
 struct EnumContext {
     const std::unordered_map<DWORD, std::wstring>* pidMap = nullptr;
     const std::unordered_set<DWORD>* audioPids = nullptr;
+    const std::unordered_set<std::wstring>* audioExeNames = nullptr;
     DWORD selfPid = 0;
     std::vector<OpenAppWindow>* results = nullptr;
     std::unordered_set<std::wstring> seenKeys;
@@ -143,7 +144,8 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam) {
     entry.pid = pid;
     entry.title = std::move(title);
     entry.processName = std::move(procName);
-    entry.hasAudioSession = (ctx->audioPids->find(pid) != ctx->audioPids->end());
+    entry.hasAudioSession = (ctx->audioPids->count(pid) > 0) ||
+                            (ctx->audioExeNames && ctx->audioExeNames->count(lowerProc) > 0);
     ctx->results->push_back(std::move(entry));
     return TRUE;
 }
@@ -153,11 +155,18 @@ BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam) {
 std::vector<OpenAppWindow> enumerateOpenWindows(const std::vector<DWORD>& activeAudioPids) {
     const auto pidMap = buildPidToExeMap();
     std::unordered_set<DWORD> audioSet(activeAudioPids.begin(), activeAudioPids.end());
+    std::unordered_set<std::wstring> audioExeNames;
+    for (DWORD apid : activeAudioPids) {
+        if (auto it = pidMap.find(apid); it != pidMap.end()) {
+            audioExeNames.insert(toLowerCopy(it->second));
+        }
+    }
 
     std::vector<OpenAppWindow> results;
     EnumContext ctx;
     ctx.pidMap = &pidMap;
     ctx.audioPids = &audioSet;
+    ctx.audioExeNames = &audioExeNames;
     ctx.selfPid = GetCurrentProcessId();
     ctx.results = &results;
 
@@ -180,7 +189,7 @@ bool evaluateTargetActive(
     outMatchedPid = 0;
 
     if (cfg.mode == TargetWindowMode::Always || cfg.processName.empty()) {
-        outStatusText = L"Ativo para todos os aplicativos";
+        outStatusText = L"Todo o PC";
         return true;
     }
 
@@ -190,16 +199,16 @@ bool evaluateTargetActive(
     if (cfg.mode == TargetWindowMode::WhileRunning) {
         if (runningPid != 0) {
             outMatchedPid = runningPid;
-            outStatusText = L"Em execução — Filtro ativo";
+            outStatusText = L"Ativo";
             return true;
         }
-        outStatusText = L"Aplicativo fechado — Pausado";
+        outStatusText = L"Fechado";
         return false;
     }
 
     // TargetWindowMode::WhileFocused
     if (runningPid == 0) {
-        outStatusText = L"Aplicativo fechado — Pausado";
+        outStatusText = L"Fechado";
         return false;
     }
 
@@ -209,17 +218,17 @@ bool evaluateTargetActive(
         DWORD fgPid = 0;
         GetWindowThreadProcessId(fg, &fgPid);
         if (fgPid == GetCurrentProcessId()) {
-            outStatusText = L"Ajustando no PeakSwap — Filtro ativo";
+            outStatusText = L"Ativo";
             return true;
         }
         if (auto it = pidMap.find(fgPid); it != pidMap.end() && equalsInsensitive(it->second, cfg.processName)) {
             outMatchedPid = fgPid;
-            outStatusText = L"Em foco — Filtro ativo";
+            outStatusText = L"Ativo";
             return true;
         }
     }
 
-    outStatusText = L"Em segundo plano — Pausado";
+    outStatusText = L"Em segundo plano";
     return false;
 }
 

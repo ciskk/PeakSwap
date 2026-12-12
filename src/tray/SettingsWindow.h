@@ -64,6 +64,7 @@ public:
     void showAndFocus();
     void hide();
     bool isVisible() const;
+    bool isDragging() const noexcept { return activeDragSliderId_ != kCtrlNone; }
     HWND hwnd() const noexcept { return hwnd_; }
 
     void setState(SettingsWindowState state);
@@ -75,7 +76,6 @@ private:
         kCtrlTargetVol = 2,
         kCtrlCeiling = 3,
         kCtrlPreGain = 4,
-        kCtrlRelease = 5,
         kCtrlBass = 6,
         kCtrlMid = 7,
         kCtrlTreble = 8,
@@ -83,13 +83,11 @@ private:
         kCtrlToggleLimiter = 20,
         kCtrlResetEq = 21,
         kCtrlApoAction = 22,
-        kCtrlModeAlways = 23,
         kCtrlModeFocused = 24,
         kCtrlModeRunning = 25,
         kCtrlRefreshWindows = 26,
-        kCtrlClearTarget = 27,
-        kCtrlHideToTray = 28,
         kCtrlApoUpdate = 29,
+        kCtrlSelectAllWindows = 30,
 
         kCtrlDeviceBase = 100,
         kCtrlFavBase = 200,
@@ -126,6 +124,7 @@ private:
     void handleMouseUp();
     void handleMouseWheel(short delta, int clientX, int clientY);
     void applySliderAtX(const SliderHit& s, int x);
+    int maxDeviceScrollOffset() const;
     int maxWindowScrollOffset() const;
 
     HWND hwnd_ = nullptr;
@@ -135,6 +134,7 @@ private:
     bool hasShownOnce_ = false;
 
     SettingsWindowState state_{};
+    int deviceScrollOffset_ = 0;
     int windowScrollOffset_ = 0;
 
     float livePeakInSmooth_ = 0.0f;
@@ -146,17 +146,19 @@ private:
     std::vector<ButtonHit> buttons_;
     int activeDragSliderId_ = kCtrlNone;
     int hoverButtonId_ = kCtrlNone;
+    int hoverSliderId_ = kCtrlNone;
+    bool trackingMouse_ = false;
 
     HICON appIcon_ = nullptr;
     HICON appIconSm_ = nullptr;
     HFONT fontTitle_ = nullptr;
-    HFONT fontSubtitle_ = nullptr;
     HFONT fontSection_ = nullptr;
     HFONT fontBody_ = nullptr;
+    HFONT fontBodyBold_ = nullptr;
     HFONT fontSmall_ = nullptr;
-    HFONT fontBadge_ = nullptr;
 
     RECT meterAreaRect_{};
+    RECT deviceListRect_{};
     RECT windowListRect_{};
 };
 

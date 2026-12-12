@@ -6,10 +6,50 @@
 
 #include <functiondiscoverykeys_devpkey.h>
 #include <propvarutil.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
+#include <unordered_map>
 
 namespace peakswap::tray {
+
+namespace {
+
+std::unordered_map<DWORD, std::wstring> buildPidToExeMap() {
+    std::unordered_map<DWORD, std::wstring> map;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return map;
+    }
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            map[pe.th32ProcessID] = pe.szExeFile;
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return map;
+}
+
+bool matchesProcess(
+    DWORD sessPid,
+    DWORD preferredPid,
+    const std::wstring& processName,
+    const std::unordered_map<DWORD, std::wstring>& pidMap) {
+    if (preferredPid != 0 && sessPid == preferredPid) {
+        return true;
+    }
+    if (!processName.empty()) {
+        const auto it = pidMap.find(sessPid);
+        if (it != pidMap.end() && _wcsicmp(it->second.c_str(), processName.c_str()) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 class AudioDeviceManager::NotificationClient final : public IMMNotificationClient {
 public:
@@ -448,6 +488,122 @@ bool AudioDeviceManager::setProcessSessionVolume(DWORD pid, float scalar) {
                     }
                 }
                 ctrl2->Release();
+            }
+            ctrl->Release();
+        }
+    }
+
+    enumerator->Release();
+    return updated;
+}
+
+bool AudioDeviceManager::getProcessNameSessionVolume(const std::wstring& processName, DWORD preferredPid, float& outScalar) const {
+    if (!sessionManager_ || (processName.empty() && preferredPid == 0)) {
+        return false;
+    }
+
+    IAudioSessionEnumerator* enumerator = nullptr;
+    if (FAILED(sessionManager_->GetSessionEnumerator(&enumerator)) || !enumerator) {
+        return false;
+    }
+
+    const auto pidMap = buildPidToExeMap();
+    bool foundAny = false;
+    float fallbackScalar = 1.0f;
+    bool foundActive = false;
+    float activeScalar = 1.0f;
+
+    int count = 0;
+    if (SUCCEEDED(enumerator->GetCount(&count))) {
+        for (int i = 0; i < count && !foundActive; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(enumerator->GetSession(i, &ctrl)) || !ctrl) {
+                continue;
+            }
+            AudioSessionState state = AudioSessionStateInactive;
+            ctrl->GetState(&state);
+            if (state != AudioSessionStateExpired) {
+                IAudioSessionControl2* ctrl2 = nullptr;
+                if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+                    DWORD sessPid = 0;
+                    if (SUCCEEDED(ctrl2->GetProcessId(&sessPid)) &&
+                        sessPid != 0 &&
+                        matchesProcess(sessPid, preferredPid, processName, pidMap)) {
+                        ISimpleAudioVolume* vol = nullptr;
+                        if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol))) && vol) {
+                            float level = 1.0f;
+                            if (SUCCEEDED(vol->GetMasterVolume(&level))) {
+                                const float clamped = std::clamp(level, 0.0f, 1.0f);
+                                if (!foundAny) {
+                                    foundAny = true;
+                                    fallbackScalar = clamped;
+                                }
+                                if (state == AudioSessionStateActive) {
+                                    foundActive = true;
+                                    activeScalar = clamped;
+                                }
+                            }
+                            vol->Release();
+                        }
+                    }
+                    ctrl2->Release();
+                }
+            }
+            ctrl->Release();
+        }
+    }
+
+    enumerator->Release();
+    if (foundActive) {
+        outScalar = activeScalar;
+        return true;
+    }
+    if (foundAny) {
+        outScalar = fallbackScalar;
+        return true;
+    }
+    return false;
+}
+
+bool AudioDeviceManager::setProcessNameSessionVolume(const std::wstring& processName, DWORD preferredPid, float scalar) {
+    if (!sessionManager_ || (processName.empty() && preferredPid == 0)) {
+        return false;
+    }
+
+    IAudioSessionEnumerator* enumerator = nullptr;
+    if (FAILED(sessionManager_->GetSessionEnumerator(&enumerator)) || !enumerator) {
+        return false;
+    }
+
+    const auto pidMap = buildPidToExeMap();
+    bool updated = false;
+    const float clamped = std::clamp(scalar, 0.0f, 1.0f);
+    int count = 0;
+    if (SUCCEEDED(enumerator->GetCount(&count))) {
+        for (int i = 0; i < count; ++i) {
+            IAudioSessionControl* ctrl = nullptr;
+            if (FAILED(enumerator->GetSession(i, &ctrl)) || !ctrl) {
+                continue;
+            }
+            AudioSessionState state = AudioSessionStateInactive;
+            ctrl->GetState(&state);
+            if (state != AudioSessionStateExpired) {
+                IAudioSessionControl2* ctrl2 = nullptr;
+                if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctrl2))) && ctrl2) {
+                    DWORD sessPid = 0;
+                    if (SUCCEEDED(ctrl2->GetProcessId(&sessPid)) &&
+                        sessPid != 0 &&
+                        matchesProcess(sessPid, preferredPid, processName, pidMap)) {
+                        ISimpleAudioVolume* vol = nullptr;
+                        if (SUCCEEDED(ctrl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol))) && vol) {
+                            if (SUCCEEDED(vol->SetMasterVolume(clamped, nullptr))) {
+                                updated = true;
+                            }
+                            vol->Release();
+                        }
+                    }
+                    ctrl2->Release();
+                }
             }
             ctrl->Release();
         }

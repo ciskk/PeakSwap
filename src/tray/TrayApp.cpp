@@ -113,8 +113,9 @@ bool TrayApp::initialize(HINSTANCE hInstance) {
         syncSettingsState();
     };
     cb.onTargetVolumeChanged = [this](float scalar) {
-        if (matchedTargetPid_ != 0) {
-            deviceMgr_.setProcessSessionVolume(matchedTargetPid_, scalar);
+        const auto& tw = config_.targetWindow();
+        if (!tw.processName.empty() && tw.mode != TargetWindowMode::Always) {
+            deviceMgr_.setProcessNameSessionVolume(tw.processName, matchedTargetPid_, scalar);
         }
     };
     cb.onQueryLiveTelemetry = [this]() -> LiveMeterTelemetry {
@@ -330,9 +331,9 @@ void TrayApp::syncSettingsState() {
     st.targetHasSessionVolume = false;
     st.targetSessionVolume = 1.0f;
 
-    if (!st.targetConfig.processName.empty() && matchedTargetPid_ != 0) {
+    if (!st.targetConfig.processName.empty() && st.targetConfig.mode != TargetWindowMode::Always) {
         float sessVol = 1.0f;
-        if (deviceMgr_.getProcessSessionVolume(matchedTargetPid_, sessVol)) {
+        if (deviceMgr_.getProcessNameSessionVolume(st.targetConfig.processName, matchedTargetPid_, sessVol)) {
             st.targetHasSessionVolume = true;
             st.targetSessionVolume = sessVol;
         }
@@ -435,7 +436,7 @@ void TrayApp::onToggleApoInstall(bool install) {
         MessageBoxW(
             settingsWnd_.isVisible() ? settingsWnd_.hwnd() : hwnd_,
             install
-                ? L"Não foi possível ativar o Motor APO neste dispositivo. Verifique se o PeakSwap.APO.dll está na mesma pasta."
+                ? L"Não foi possível ativar o motor de áudio neste dispositivo. Verifique se o PeakSwap.APO.dll está na mesma pasta."
                 : L"Não foi possível restaurar as configurações originais de áudio.",
             L"PeakSwap",
             MB_OK | MB_ICONWARNING);
@@ -470,17 +471,17 @@ void TrayApp::showContextMenu(POINT anchorPt) {
 
     const DspConfig cfg = config_.getDeviceConfig(deviceMgr_.getDefaultDeviceId());
     const bool protOn = !cfg.bypassAll && cfg.limiterEnabled;
-    AppendMenuW(menu, MF_STRING | (protOn ? MF_CHECKED : MF_UNCHECKED), kCmdToggleLimiter, L"Abafador de Tiros Ativo (Ctrl+Alt+L)");
+    AppendMenuW(menu, MF_STRING | (protOn ? MF_CHECKED : MF_UNCHECKED), kCmdToggleLimiter, L"Abafador de Tiros (Ctrl+Alt+L)");
 
     const bool apoInstalled = (computeApoStatus() != ApoUiStatus::NotInstalled);
     if (apoInstalled) {
-        AppendMenuW(menu, MF_STRING, kCmdUpdateApo, L"Atualizar / Reinstalar Motor APO (Admin)...");
+        AppendMenuW(menu, MF_STRING, kCmdUpdateApo, L"Atualizar Motor de Áudio (Admin)...");
     }
     AppendMenuW(
         menu,
         MF_STRING,
         kCmdToggleApoInstall,
-        apoInstalled ? L"Restaurar Áudio Original (Remover APO)..." : L"Ativar Motor APO neste Dispositivo (Admin)...");
+        apoInstalled ? L"Remover Motor de Áudio (Admin)..." : L"Ativar Motor de Áudio (Admin)...");
 
     AppendMenuW(menu, MF_STRING | (config_.switchCommunications() ? MF_CHECKED : MF_UNCHECKED), kCmdToggleSwitchComms, L"Trocar Comunicação (Discord) Junto");
     AppendMenuW(menu, MF_STRING | (config_.startWithWindows() ? MF_CHECKED : MF_UNCHECKED), kCmdToggleAutostart, L"Iniciar com o Windows");
@@ -599,7 +600,6 @@ LRESULT TrayApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (wParam == kTimerIpcPollId) {
             const std::wstring defId = deviceMgr_.getDefaultDeviceId();
             const bool installedNow = SharedMemoryClient::isApoInstalledForDevice(defId);
-            const ApoUiStatus prevStatus = computeApoStatus();
 
             if (!ipcClient_.isConnected()) {
                 if (ipcClient_.connectForDevice(defId)) {
@@ -624,7 +624,7 @@ LRESULT TrayApp::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
 
             currentDeviceApoInstalled_ = installedNow;
-            if ((computeApoStatus() != prevStatus || targetFilterActive_ != prevTargetActive) && settingsWnd_.isVisible()) {
+            if (settingsWnd_.isVisible() && !settingsWnd_.isDragging()) {
                 syncSettingsState();
             }
             return 0;

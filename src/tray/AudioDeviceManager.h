@@ -43,6 +43,8 @@ public:
     std::vector<DWORD> getActiveAudioSessionPids() const;
     bool getProcessSessionVolume(DWORD pid, float& outScalar) const;
     bool setProcessSessionVolume(DWORD pid, float scalar);
+    bool getProcessNameSessionVolume(const std::wstring& processName, DWORD preferredPid, float& outScalar) const;
+    bool setProcessNameSessionVolume(const std::wstring& processName, DWORD preferredPid, float scalar);
 
     static bool testPolicyConfigAvailable();
 
